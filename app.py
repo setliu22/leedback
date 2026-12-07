@@ -3,9 +3,10 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 
-from tutor import TutorError, instructions, parse_reply
+from tutor import TutorError, instructions, parse_import, parse_reply
 
 
 ROOT = Path(__file__).resolve().parent
@@ -18,6 +19,11 @@ def db():
     conn.execute("""CREATE TABLE IF NOT EXISTS attempts (
         id INTEGER PRIMARY KEY, problem TEXT NOT NULL, created TEXT NOT NULL
         DEFAULT CURRENT_TIMESTAMP, version INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS reviews (
+        id INTEGER PRIMARY KEY, attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+        reviewed TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, rating TEXT NOT NULL,
+        interval_days INTEGER NOT NULL, due TEXT NOT NULL
     )""")
     return conn
 
@@ -128,10 +134,13 @@ def create_attempt(conn):
     reasoning = read_block("Explain your reasoning and where you got stuck")
     if reasoning is None:
         return None
+    return save_attempt(conn, str(int(problem)) if problem else "", dict(notes=notes, reasoning=reasoning))
+
+
+def save_attempt(conn, problem, data):
     with conn:
         cursor = conn.execute("INSERT INTO attempts (problem, data) VALUES (?, ?)",
-                              (str(int(problem)) if problem else "",
-                               json.dumps(dict(notes=notes, reasoning=reasoning))))
+                              (problem, json.dumps(data)))
     return cursor.lastrowid
 
 
@@ -281,18 +290,89 @@ def paste_tutor_reply(stage, context):
     return parse_reply(stage, context, reply)
 
 
+def import_attempt(conn):
+    print("Paste this request into the ChatGPT conversation about your attempt:\n")
+    print(instructions("diagnose"))
+    print(instructions("practice"))
+    print("""Return a single JSON object with these fields: problem (numeric LeetCode ID or
+empty string if unknown), notes (a short excerpt or summary of my notes),
+reasoning (my reasoning and where I got stuck), diagnosis (the diagnosis object),
+and practice (the exercise object). Include the exact evidence quote verbatim in
+notes or reasoning. Use an empty question string if no follow-up is needed.""")
+    while True:
+        reply = read_block("\nPaste ChatGPT's JSON reply")
+        if reply is None:
+            return None
+        try:
+            problem, data = parse_import(reply)
+        except TutorError as error:
+            print(error)
+            continue
+        return save_attempt(conn, problem, data)
+
+
+def due_cards(conn, today):
+    latest = {row["attempt_id"]: row for row in conn.execute("""
+        SELECT * FROM reviews WHERE id IN (SELECT MAX(id) FROM reviews GROUP BY attempt_id)
+    """)}
+    cards = []
+    for row in reversed(records(conn)):
+        if "practice" not in row["data"] or active_diagnosis(row["data"])["question"]:
+            continue
+        review = latest.get(row["id"])
+        due = review["due"] if review else row["created"][:10]
+        if due <= today.isoformat():
+            cards.append((due, row, review))
+    return sorted(cards, key=lambda card: (card[0], card[1]["id"]))
+
+
+def review_due(conn):
+    today = date.today()
+    cards = due_cards(conn, today)
+    if not cards:
+        print("No questions due today. Import a diagnosis with an exercise to add a review question.")
+        return
+    print("{} due".format(len(cards)))
+    for _, row, previous in cards:
+        exercise = row["data"]["practice"]
+        print("\n" + title(row) + " · Unverified exercise")
+        show(exercise["prompt"])
+        if choose({"1": "Reveal answer", "b": "Back to menu"}) == "b":
+            return
+        show_key(exercise)
+        rating = choose({"1": "Again · review tomorrow", "2": "Got it · increase interval",
+                         "s": "Skip", "b": "Back to menu"})
+        if rating == "b":
+            return
+        if rating == "s":
+            continue
+        prior_days = previous["interval_days"] if previous else 0
+        interval = 1 if rating == "1" else min(90, max(3, 2 * prior_days))
+        due = (today + timedelta(days=interval)).isoformat()
+        with conn:
+            conn.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) VALUES (?, ?, ?, ?)",
+                         (row["id"], "again" if rating == "1" else "got it", interval, due))
+        print("Next review: " + due)
+
+
 def main():
     print("Leedback · LeetCode learning journal")
     with closing(db()) as conn:
         while True:
-            selection = choose({"1": "Open saved attempt", "2": "Skill evidence",
-                                "3": "New attempt", "q": "Quit"})
+            selection = choose({"1": "Review due questions", "2": "Skill evidence",
+                                "3": "Import from ChatGPT", "4": "Open saved attempt",
+                                "5": "New attempt", "q": "Quit"})
             if selection == "q":
                 return
+            if selection == "1":
+                review_due(conn)
+                continue
             if selection == "2":
                 show_skills(conn)
                 continue
             if selection == "3":
+                attempt_id = import_attempt(conn)
+            elif selection == "5":
                 attempt_id = create_attempt(conn)
             else:
                 options = {str(row["id"]): "{} · {} UTC".format(title(row), row["created"])
