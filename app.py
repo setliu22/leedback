@@ -292,13 +292,34 @@ def paste_tutor_reply(stage, context):
 
 def import_attempt(conn):
     print("Paste this request into the ChatGPT conversation about your attempt:\n")
-    print(instructions("diagnose"))
-    print(instructions("practice"))
-    print("""Return a single JSON object with these fields: problem (numeric LeetCode ID or
-empty string if unknown), notes (a short excerpt or summary of my notes),
-reasoning (my reasoning and where I got stuck), diagnosis (the diagnosis object),
-and practice (the exercise object). Include the exact evidence quote verbatim in
-notes or reasoning. Use an empty question string if no follow-up is needed.""")
+    print("""Summarize my most recent LeetCode attempt in this conversation for Leedback.
+Identify one specific skill gap as a hypothesis and quote something I actually
+said or wrote as evidence. If the evidence is ambiguous, include one short
+follow-up question that would help distinguish likely causes.
+Create a fresh, short review question for this skill without naming the intended
+algorithm. Include a worked answer and at least two validation cases.
+
+Return only one JSON object with this structure (replace the placeholder text):
+{
+  "problem": "",
+  "notes": "Brief code or attempt notes",
+  "reasoning": "My reasoning and where I got stuck",
+  "diagnosis": {
+    "skill": "Specific skill gap",
+    "evidence": "Exact quote from my attempt",
+    "explanation": "What the quote suggests and any plausible alternative",
+    "confidence": "low",
+    "question": ""
+  },
+  "practice": {
+    "prompt": "Fresh review question",
+    "answer_key": "Worked answer",
+    "cases": "Inputs and expected results for at least two cases"
+  }
+}
+Use the numeric LeetCode ID if known, or leave problem empty. Include the exact
+evidence quote in notes or reasoning. Choose low, medium, or high confidence.
+Leave question empty if no follow-up is needed.""")
     while True:
         reply = read_block("\nPaste ChatGPT's JSON reply")
         if reply is None:
