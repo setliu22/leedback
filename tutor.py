@@ -1,4 +1,5 @@
 import json
+import re
 
 
 class TutorError(Exception):
@@ -46,12 +47,35 @@ def instructions(stage):
 
 def parse_reply(stage, context, content):
     try:
-        content = content.strip()
-        if content.startswith("```") and content.endswith("```"):
-            content = content.split("\n", 1)[1][:-3].strip()
-        return validate(stage, context, json.loads(content))
+        return validate(stage, context, reply_object(content))
     except (KeyError, ValueError, TypeError, IndexError, AttributeError):
         raise TutorError("Expected a JSON object matching the prompt, with an exact learner quote for diagnosis.")
+
+
+def reply_object(content):
+    content = content.strip()
+    if content.startswith("```") and content.endswith("```"):
+        content = content.split("\n", 1)[1][:-3].strip()
+    return json.loads(content)
+
+
+def parse_import(content):
+    try:
+        reply = reply_object(content)
+        problem = reply["problem"]
+        if type(problem) is int:
+            problem = str(problem)
+        if not isinstance(problem, str) or (problem and (
+                not re.fullmatch(r"[0-9]{1,9}", problem) or not int(problem))):
+            raise ValueError("problem")
+        data = {field: reply[field].strip() for field in ("notes", "reasoning")}
+        if not all(data.values()):
+            raise ValueError("notes and reasoning")
+        data["diagnosis"] = validate("diagnose", data, reply["diagnosis"])
+        data["practice"] = validate("practice", data, reply["practice"])
+        return str(int(problem)) if problem else "", data
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+        raise TutorError("Paste the complete JSON object with the evidence quote in notes or reasoning.")
 
 
 def validate(stage, context, data):
