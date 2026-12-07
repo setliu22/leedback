@@ -1,17 +1,17 @@
 # Leedback
 
-Leedback is a local learning journal for LeetCode attempts. It saves your reasoning, skill-gap hypotheses, practice exercises, and retest results in SQLite so you can revisit your work and see which gaps recur.
+Leedback is a local terminal journal for tracking LeetCode weaknesses and reviewing questions over time. From the project folder, run `python3 app.py`.
 
-## Run
+## Import a weakness
 
-From the project folder, run `python3 app.py`. The app uses the Python standard library.
+1. In Leedback, choose **Import from ChatGPT**. Copy the printed request into the ChatGPT conversation where you discussed your attempt.
+2. Paste ChatGPT's JSON reply into Leedback and type `:end` on its own line.
+3. Leedback files the LeetCode ID, reasoning, diagnosis, confidence, evidence, and practice question in SQLite. If the diagnosis includes a follow-up, answer it from the saved attempt before reviewing the question.
 
-- Choose **Open saved attempt** to review or resume a previous attempt. Attempts with the same LeetCode ID appear together as related attempts.
-- Choose **Skill evidence** to review dated observations and provisional retest results grouped by skill.
-- Choose **New attempt** to save your code or notes and explain where you got stuck. End each multiline entry with `:end` on its own line or cancel with `:back`.
+Choose **Skill evidence** to see dated observations grouped by skill. **Open saved attempt** shows related attempts with the same LeetCode ID. You can also start from scratch with **New attempt** and copy each tutor prompt into an AI chat as you go. Use `:back` to cancel a multiline entry.
 
-## Tutor steps
+## Review due questions
 
-Copy the printed prompt into an AI chat of your choice. Paste the JSON reply into Leedback and finish with `:end`. Do this for diagnosis, any follow-up, practice and retest generation, and retest assessment. Generated exercises are labeled **Unverified** and include an answer key and validation cases for review.
+Choose **Review due questions** each time you open the app. Try to answer each question before revealing its key. Rate it **Again** for a review tomorrow or **Got it** for a longer interval. The first **Got it** schedules a review in three days, and subsequent successes double the interval up to 90 days. Reviews reuse your saved questions. Generated answers and validation cases are marked unverified.
 
-The app stores its database in `leedback.sqlite3` next to `app.py`. Set `LEEDBACK_DB` to use a different database file. Copy the database file while the app is closed to back up your journal.
+The database is `leedback.sqlite3` next to `app.py`. Set `LEEDBACK_DB` to use a different database file. Copy the database while the app is closed to back up your journal.
