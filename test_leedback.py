@@ -28,29 +28,26 @@ def submission():
             "confidence": "high",
             "question": "",
         },
-        "practice": {
-            "question": "How many groups are there?",
-            "answer_key": "Start a traversal in each unseen group.",
-            "validation_cases": [
-                {"input": "No nodes", "expected_output": "0"},
-                {"input": "One isolated node", "expected_output": "1"},
-            ],
+        "solution": {
+            "approach": "Start a traversal in each unseen group.",
+            "time_complexity": "O(V + E) for V vertices and E edges.",
+            "space_complexity": "O(V) for visited vertices and the stack.",
         },
     }
 
 
 class ImportTests(unittest.TestCase):
-    def test_structured_import_keeps_original_and_practice_questions_separate(self):
+    def test_import_saves_original_problem_and_its_solution(self):
         problem, data = parse_import(json.dumps(submission()))
         self.assertEqual(problem, "42")
         self.assertEqual(data["problem"]["statement"], "Return the number of connected components.")
         self.assertEqual(data["problem"]["topics"], ["Graphs", "Depth-First Search"])
-        self.assertEqual(data["practice"]["question"], "How many groups are there?")
+        self.assertEqual(data["solution"], submission()["solution"])
 
-    def test_invalid_case_identifies_the_nested_field(self):
+    def test_missing_complexity_identifies_the_nested_field(self):
         data = submission()
-        del data["practice"]["validation_cases"][1]["expected_output"]
-        with self.assertRaisesRegex(TutorError, r"practice\.validation_cases\[1\]\.expected_output"):
+        del data["solution"]["space_complexity"]
+        with self.assertRaisesRegex(TutorError, r"solution\.space_complexity"):
             parse_import(json.dumps(data))
 
     def test_duplicate_json_field_is_rejected(self):
@@ -73,40 +70,40 @@ class TerminalTests(unittest.TestCase):
         )
         return result.stdout
 
-    def test_topic_menu_draws_only_matching_questions_and_keeps_answers_hidden(self):
+    def test_topic_menu_draws_only_matching_original_problems_and_keeps_solutions_hidden(self):
         other = submission()
-        other["problem"].update(leetcode_id=43, topics=["Strings"])
-        other["practice"]["question"] = "Find a repeating substring."
+        other["problem"].update(leetcode_id=43, topics=["Strings"], statement="Find a repeating substring.")
         output = self.run_app("3", json.dumps(submission()), "b", "3", json.dumps(other), "b",
                               "6", "2", "b", "b", "q")
-        self.assertEqual(output.count("How many groups are there?"), 2)
-        self.assertNotIn("Start a traversal in each unseen group.", output)
-        self.assertEqual(output.count("Find a repeating substring."), 1)
+        topic_output = output.split("Graphs · Attempt")[1]
+        self.assertIn("Return the number of connected components.", topic_output)
+        self.assertNotIn("Start a traversal in each unseen group.", topic_output)
+        self.assertNotIn("Find a repeating substring.", topic_output)
 
-    def test_saved_edit_updates_record_in_place_and_uses_topics_in_retest_prompt(self):
+    def test_saved_edit_updates_solution_in_place_and_preserves_reviews(self):
         edited = submission()
         edited["problem"].update(leetcode_id=84, topics=["Graph Traversal"])
-        self.run_app("3", json.dumps(submission()), "1", "My answer", "b", "q")
+        edited["solution"]["space_complexity"] = "O(V) auxiliary memory."
+        self.run_app("3", json.dumps(submission()), "b", "q")
         with sqlite3.connect(self.path) as conn:
             conn.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) "
                          "VALUES (1, 'got it', 3, '2030-01-01')")
-        output = self.run_app("4", "1", "e", json.dumps(edited), "1", ":back", "b", "q")
-        context = json.JSONDecoder().raw_decode(output.split("Input context follows.")[1].strip())[0]
-        self.assertEqual(context["problem"]["topics"], ["Graph Traversal"])
+        output = self.run_app("4", "1", "e", json.dumps(edited), "p", "b", "q")
+        self.assertIn("Space complexity\nO(V) auxiliary memory.", output)
         with sqlite3.connect(self.path) as conn:
             attempt_id, problem, raw = conn.execute("SELECT id, problem, data FROM attempts").fetchone()
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
             self.assertEqual(conn.execute("SELECT attempt_id, due FROM reviews").fetchone(), (1, "2030-01-01"))
         self.assertEqual(attempt_id, 1)
         self.assertEqual(problem, "84")
-        self.assertEqual(json.loads(raw)["practice_answer"], "My answer")
+        self.assertEqual(json.loads(raw)["solution"], edited["solution"])
         self.assertEqual(json.loads(raw)["problem"]["topics"], ["Graph Traversal"])
 
-    def test_manual_attempt_uses_topics_in_diagnosis_and_practice_prompts(self):
+    def test_manual_attempt_uses_topics_in_diagnosis_and_solution_prompts(self):
         output = self.run_app(
             "5", "42", "I only visited node zero.", ":end", "I assumed connectivity.", ":end",
             "Return the number of connected components.", ":end", "Graphs, Graphs", "1",
-            json.dumps(submission()["diagnosis"]), "1", json.dumps(submission()["practice"]), "b", "q",
+            json.dumps(submission()["diagnosis"]), "1", json.dumps(submission()["solution"]), "b", "q",
         )
         prompts = output.split("Input context follows.")[1:]
         self.assertEqual(len(prompts), 2)
@@ -115,9 +112,18 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(context["problem"]["topics"], ["Graphs"])
         with sqlite3.connect(self.path) as conn:
             data = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
-        self.assertEqual(data["practice"]["question"], "How many groups are there?")
+        self.assertEqual(data["solution"], submission()["solution"])
 
-    def test_legacy_database_migrates_without_losing_reviews_or_unstructured_cases(self):
+    def test_review_shows_original_problem_then_solution_and_records_rating(self):
+        self.run_app("3", json.dumps(submission()), "b", "q")
+        output = self.run_app("1", "1", "2", "q")
+        statement = output.index("Return the number of connected components.")
+        self.assertGreater(output.index("Start a traversal in each unseen group."), statement)
+        self.assertIn("Time complexity\nO(V + E) for V vertices and E edges.", output)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT rating, interval_days FROM reviews").fetchone(), ("got it", 3))
+
+    def test_legacy_database_removes_exercises_after_backing_up_and_preserves_reviews(self):
         self.run_app("q")
         modern = submission()
         with sqlite3.connect(self.path) as conn:
@@ -125,7 +131,7 @@ class TerminalTests(unittest.TestCase):
                 "prompt": "Old question",
                 "answer_key": "Old answer",
                 "cases": "Think about an empty list and a list with duplicates.",
-            }, practice_answer="An earlier response")
+            }, practice_answer="An earlier response", probe_answer="My follow-up response")
             conn.execute("INSERT INTO attempts (id, problem, data) VALUES (1, '42', ?)",
                          (json.dumps(legacy),))
             conn.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) "
@@ -139,9 +145,15 @@ class TerminalTests(unittest.TestCase):
         data = json.loads(raw)
         self.assertEqual(version, 1)
         self.assertEqual(data["problem"], {"leetcode_id": 42, "statement": None, "topics": []})
-        self.assertEqual(data["practice"]["question"], "Old question")
-        self.assertEqual(data["practice"]["legacy_cases"], legacy["practice"]["cases"])
-        self.assertEqual(data["practice_answer"], "An earlier response")
+        self.assertNotIn("practice", data)
+        self.assertNotIn("practice_answer", data)
+        self.assertIsNone(data["solution"])
+        self.assertEqual(data["probe_answer"], "My follow-up response")
+        backups = list(self.path.parent.glob("*.pre-solutions-*.sqlite3"))
+        self.assertEqual(len(backups), 1)
+        with sqlite3.connect(backups[0]) as backup:
+            original = backup.execute("SELECT data FROM attempts WHERE id=1").fetchone()[0]
+        self.assertEqual(json.loads(original), legacy)
 
 
 if __name__ == "__main__":

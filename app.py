@@ -3,6 +3,7 @@ import os
 import random
 import re
 import sqlite3
+import tempfile
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -31,13 +32,31 @@ def db():
     )""")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
+        changes = []
         for row in records(conn):
             data = row["data"]
             migrated = migrate_submission(int(row["problem"]) if row["problem"] else None, data)
             if migrated != data:
-                conn.execute("UPDATE attempts SET data=?, version=version+1 WHERE id=?",
-                             (json.dumps(migrated), row["id"]))
+                changes.append((json.dumps(migrated), row["id"]))
+        if changes:
+            backup_path = back_up_database(Path(path).resolve())
+            conn.executemany("UPDATE attempts SET data=?, version=version+1 WHERE id=?", changes)
+    if changes:
+        show("Saved a pre-migration database backup at " + str(backup_path))
     return conn
+
+
+def back_up_database(path):
+    fd, backup = tempfile.mkstemp(prefix=path.name + ".pre-solutions-", suffix=".sqlite3", dir=path.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(backup)) as target:
+            source.backup(target)
+    except (OSError, sqlite3.Error):
+        os.unlink(backup)
+        raise
+    return Path(backup)
 
 
 def records(conn, where="", args=()):
@@ -46,18 +65,14 @@ def records(conn, where="", args=()):
 
 
 def next_stage(data):
-    diagnosis = data.get("revision", data.get("diagnosis"))
+    diagnosis = active_diagnosis(data)
     if not diagnosis:
-        expected = "diagnose"
-    elif diagnosis["question"]:
-        expected = "probe"
-    else:
-        expected = next((candidate for candidate in
-                         ("practice", "practice_answer", "retest", "assessment")
-                         if candidate not in data), None)
-        if expected == "assessment":
-            expected = "assess"
-    return expected
+        return "diagnose"
+    if diagnosis["question"]:
+        return "probe"
+    if data["solution"] is None and data["problem"]["statement"]:
+        return "solve"
+    return None
 
 
 def advance(conn, row, stage, response):
@@ -65,7 +80,7 @@ def advance(conn, row, stage, response):
     expected = next_stage(data)
     if stage != expected or stage is None:
         raise TutorError("This step has already changed. Reload the attempt.")
-    if stage in ("probe", "practice_answer", "assess") and not response:
+    if stage == "probe" and not response:
         raise TutorError("Enter a response before continuing.")
     if stage in ("diagnose", "probe"):
         previous = []
@@ -87,21 +102,16 @@ def advance(conn, row, stage, response):
                 return
             data.update(revision=revision, probe_answer=response)
         else:
-            data["diagnosis"] = paste_tutor_reply(stage, context)
-    elif stage == "practice_answer":
-        data[stage] = response
-    elif stage == "assess":
-        context = {"problem": data["problem"], "exercise": data["retest"], "response": response}
-        data["assessment"] = paste_tutor_reply(stage, context)
-        data["retest_answer"] = response
-        data["retest_at"] = conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0]
+            diagnosis = paste_tutor_reply(stage, context)
+            if diagnosis is None:
+                return
+            data["diagnosis"] = diagnosis
     else:
         context = {"problem": data["problem"], "diagnosis": active_diagnosis(data)}
-        if stage == "retest":
-            context["practice_question"] = data["practice"]["question"]
-        data[stage] = paste_tutor_reply(stage, context)
-    if any(value is None for value in data.values()):
-        return
+        solution = paste_tutor_reply(stage, context)
+        if solution is None:
+            return
+        data["solution"] = solution
     with conn:
         updated = conn.execute("UPDATE attempts SET data=?, version=version+1 WHERE id=? AND version=?",
                                (json.dumps(data), row["id"], row["version"]))
@@ -168,7 +178,7 @@ def create_attempt(conn):
                                      statement=statement or None,
                                      topics=[tag for tag in tags.split(",") if tag.strip()]))
     return save_attempt(conn, str(metadata["leetcode_id"] or ""),
-                        dict(problem=metadata, attempt=dict(notes=notes, reasoning=reasoning)))
+                        dict(problem=metadata, attempt=dict(notes=notes, reasoning=reasoning), solution=None))
 
 
 def save_attempt(conn, problem, data):
@@ -196,7 +206,7 @@ def save_import(conn, problem, data):
 
 def edit_attempt(conn, row):
     data = row["data"]
-    editable = {key: data[key] for key in ("problem", "attempt", "diagnosis", "revision", "practice", "retest")
+    editable = {key: data[key] for key in ("problem", "attempt", "diagnosis", "revision", "solution")
                 if key in data}
     print("\nCopy the saved JSON below, revise the fields you want, then paste the full object.")
     print("Your saved responses and review history carry over.")
@@ -272,20 +282,13 @@ def select_attempt(rows):
     return int(selected) if selected != "b" else None
 
 
-def show_assessment(data):
-    assessment = data["assessment"]
-    show("Retest on {} UTC · {} (provisional)".format(data["retest_at"], assessment["outcome"]))
-    show(assessment["feedback"])
-
-
-def show_key(exercise):
-    show("Reference answer\n" + exercise["answer_key"])
-    print("Validation cases")
-    for number, case in enumerate(exercise["validation_cases"], start=1):
-        show("  Case {}\n    Input: {}\n    Expected output: {}".format(
-            number, case["input"], case["expected_output"]))
-    if "legacy_cases" in exercise:
-        show(exercise["legacy_cases"])
+def show_solution(solution):
+    if solution is None:
+        print("No intended solution saved.")
+        return
+    show("\nIntended solution\n" + solution["approach"])
+    show("\nTime complexity\n" + solution["time_complexity"])
+    show("\nSpace complexity\n" + solution["space_complexity"])
 
 
 def show_problem(problem):
@@ -305,20 +308,13 @@ def show_submission(row):
         show_hypothesis(diagnosis)
         if diagnosis["question"]:
             show("Follow-up: " + diagnosis["question"])
-    for field in ("practice", "retest"):
-        if field in data:
-            print("\n{} · Unverified exercise".format(field.capitalize()))
-            show(data[field]["question"])
-            show_key(data[field])
+    show_solution(data["solution"])
 
 
 ACTIONS = {
     "diagnose": "Diagnose this attempt",
     "probe": "Answer the follow-up",
-    "practice": "Generate a practice exercise",
-    "practice_answer": "Save a practice response",
-    "retest": "Generate a fresh retest",
-    "assess": "Save and assess a retest response",
+    "solve": "Get the intended solution and complexity",
 }
 
 
@@ -337,12 +333,11 @@ def view_attempt(conn, attempt_id):
         options = {}
         if stage:
             options["1"] = ACTIONS[stage]
-        if "practice" in data:
-            options["p"] = "Reveal practice answer key and cases"
-        if "retest" in data:
-            options["r"] = "Reveal retest answer key and cases"
+        if data["solution"] is not None:
+            options["p"] = "Reveal intended solution and complexity"
+        options["o"] = "Read original problem"
         options["n"] = "Read attempt notes"
-        options["v"] = "Read full submission (includes practice answers)"
+        options["v"] = "Read full submission (includes the intended solution)"
         options["e"] = "Edit saved attempt"
         if row["problem"]:
             options["h"] = "Submission history for this problem"
@@ -365,12 +360,12 @@ def view_attempt(conn, attempt_id):
         elif selection == "e":
             edit_attempt(conn, row)
         elif selection == "p":
-            show_key(data["practice"])
-        elif selection == "r":
-            show_key(data["retest"])
+            show_solution(data["solution"])
+        elif selection == "o":
+            show_problem(data["problem"])
         else:
             response = ""
-            if stage in ("probe", "practice_answer", "assess"):
+            if stage == "probe":
                 response = read_response()
                 if response is None:
                     continue
@@ -399,15 +394,6 @@ def show_attempt_summary(row, stage):
         show_hypothesis(data["revision"])
     elif stage == "probe":
         show("Follow-up: " + data["diagnosis"]["question"])
-    for key in ("practice", "retest"):
-        if key in data:
-            print("\n{} · Unverified exercise".format(key.capitalize()))
-            show(data[key]["question"])
-    if "practice_answer" in data:
-        show("Your practice response:\n" + data["practice_answer"])
-    if "assessment" in data:
-        show("Your retest response:\n" + data["retest_answer"])
-        show_assessment(data)
 
 
 def show_skills(conn):
@@ -425,8 +411,6 @@ def show_skills(conn):
             print("  {} · {} UTC · {} confidence".format(
                 title(row), row["created"], diagnosis["confidence"]))
             show("  Evidence: " + diagnosis["evidence"])
-            if "assessment" in row["data"]:
-                show_assessment(row["data"])
 
 
 def choose(options):
@@ -511,7 +495,8 @@ def due_cards(conn, today):
     """)}
     cards = []
     for row in reversed(records(conn)):
-        if "practice" not in row["data"] or active_diagnosis(row["data"])["question"]:
+        data = row["data"]
+        if not data["problem"]["statement"] or not data["solution"] or next_stage(data) == "probe":
             continue
         review = latest.get(row["id"])
         due = review["due"] if review else row["created"][:10]
@@ -526,18 +511,19 @@ def review_due(conn):
     if not cards:
         print("No questions due today.")
         for row in records(conn):
-            if "practice" in row["data"] and next_stage(row["data"]) == "probe":
-                print("Complete the follow-up in {} to make its practice question available for review."
+            data = row["data"]
+            if data["solution"] and data["problem"]["statement"] and next_stage(data) == "probe":
+                print("Complete the follow-up in {} to make its original problem available for review."
                       .format(title(row)))
         return
     print("{} due".format(len(cards)))
     for _, row, previous in cards:
-        exercise = row["data"]["practice"]
-        print("\n" + title(row) + " · Unverified exercise")
-        show(exercise["question"])
-        if choose({"1": "Reveal answer", "b": "Back to menu"}) == "b":
+        data = row["data"]
+        print("\n" + title(row))
+        show(data["problem"]["statement"])
+        if choose({"1": "Reveal intended solution", "b": "Back to menu"}) == "b":
             return
-        show_key(exercise)
+        show_solution(data["solution"])
         rating = choose({"1": "Again · review tomorrow", "2": "Got it · increase interval",
                          "s": "Skip", "b": "Back to menu"})
         if rating == "b":
@@ -560,13 +546,12 @@ def review_due(conn):
 def practice_by_topic(conn):
     topics = {}
     for row in records(conn):
-        data = row["data"]
-        questions = [(row, field) for field in ("practice", "retest") if field in data]
-        if questions:
-            for label in data["problem"]["topics"]:
-                topics.setdefault(label.casefold(), (label, []))[1].extend(questions)
+        problem = row["data"]["problem"]
+        if problem["statement"]:
+            for label in problem["topics"]:
+                topics.setdefault(label.casefold(), (label, {}))[1].setdefault(row["problem"] or row["id"], row)
     if not topics:
-        print("No saved questions with topics yet. Add topics to a saved attempt or import one with topics.")
+        print("No saved problems with topics yet. Add a statement and topics to an attempt or import them.")
         return
     entries = sorted(topics.values(), key=lambda item: item[0].casefold())
     options = {str(index): "{} ({})".format(label, len(questions))
@@ -577,30 +562,29 @@ def practice_by_topic(conn):
         if selection == "b":
             return
         label, questions = entries[int(selection) - 1]
-        show_random_question(label, questions)
+        show_random_problem(label, list(questions.values()))
 
 
-def show_random_question(label, questions):
-    selected = random.choice(questions)
+def show_random_problem(label, problems):
+    row = random.choice(problems)
     while True:
-        row, field = selected
-        exercise = row["data"][field]
-        show("\n{} · {} · {} · Unverified exercise".format(label, title(row), field.capitalize()))
-        show(exercise["question"])
-        options = {"1": "Reveal answer", "o": "Read original problem"}
-        if len(questions) > 1:
-            options["2"] = "Another question on this topic"
+        data = row["data"]
+        show("\n{} · {}".format(label, title(row)))
+        show(data["problem"]["statement"])
+        options = {}
+        if data["solution"] is not None:
+            options["1"] = "Reveal intended solution"
+        if len(problems) > 1:
+            options["2"] = "Another problem on this topic"
         options["b"] = "Back to topics"
         while True:
             selection = choose(options)
             if selection == "b":
                 return
             if selection == "1":
-                show_key(exercise)
-            elif selection == "o":
-                show_problem(row["data"]["problem"])
+                show_solution(data["solution"])
             else:
-                selected = random.choice([question for question in questions if question != selected])
+                row = random.choice([problem for problem in problems if problem != row])
                 break
 
 

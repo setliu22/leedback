@@ -18,19 +18,16 @@ DIAGNOSIS_EXAMPLE = {
     "confidence": "low",
     "question": "",
 }
-EXERCISE_EXAMPLE = {
-    "question": "Fresh, self-contained exercise to solve",
-    "answer_key": "Worked reference answer",
-    "validation_cases": [
-        {"input": "Typical example input", "expected_output": "Expected result"},
-        {"input": "Edge case input", "expected_output": "Expected result"},
-    ],
+SOLUTION_EXAMPLE = {
+    "approach": "Intended algorithm for the original problem, with steps and why it works",
+    "time_complexity": "Big-O time bound, input size definitions, and what dominates the runtime",
+    "space_complexity": "Big-O auxiliary space bound and what uses that space",
 }
 IMPORT_EXAMPLE = {
     "problem": PROBLEM_EXAMPLE,
     "attempt": {"notes": "Code or attempt notes", "reasoning": "How I approached the original task"},
     "diagnosis": DIAGNOSIS_EXAMPLE,
-    "practice": EXERCISE_EXAMPLE,
+    "solution": SOLUTION_EXAMPLE,
 }
 
 
@@ -44,29 +41,15 @@ question that distinguishes the candidates. After a probe, update the hypothesis
 question empty so the learner can proceed, retaining uncertainty in your explanation.
 Use problem.statement and problem.topics as context. Use a prior skill's exact label
 only if the evidence supports the same gap. The question field is a follow-up for the learner.""",
-    "practice": """Write a short self-contained exercise that isolates the suspected gap.
-Use a fresh example related to problem.topics where relevant to the gap.
-Do not name or hint at the intended algorithm in the exercise question.
-Provide a worked reference answer and at least two validation cases with inputs and expected
-results, including an edge case. Use strings for each input and expected_output.
-Cases may be traces or counterexamples for reasoning tasks.""",
-    "retest": """Write a fresh transfer question targeting the same skill in a changed context.
-Use problem.topics as context where relevant to the skill. Avoid naming the intended
-algorithm or repeating practice_question.
-Provide a worked solution and at least two validation cases with inputs and expected results.
-Use strings for each input and expected_output.""",
-    "assess": """Compare the learner's retest response with the question and reference,
-using your own reasoning. Allow valid alternative approaches. Cite a concrete detail from
-the response and explain what it demonstrates or what is missing. The exercise is unverified,
-so use unclear if the reference is suspect or the answer does not support a conclusion.
-Return strings outcome (demonstrated, partial, needs practice, or unclear) and feedback.""",
+    "solve": """Give one intended solution for problem.statement, using problem.topics as context.
+Explain the algorithm step by step and why it is correct. Give the Big-O time and auxiliary
+space complexity for that algorithm. Define the input sizes, explain each bound, and state
+whether the space bound excludes the returned output.""",
 }
 
 REPLY_EXAMPLES = {
     "diagnose": DIAGNOSIS_EXAMPLE,
-    "practice": EXERCISE_EXAMPLE,
-    "retest": EXERCISE_EXAMPLE,
-    "assess": {"outcome": "unclear", "feedback": "Specific feedback on the response"},
+    "solve": SOLUTION_EXAMPLE,
 }
 
 
@@ -88,9 +71,11 @@ def import_instructions():
 - Identify one specific skill gap. Quote my exact words or code in diagnosis.evidence
   and include that quote in attempt.notes or attempt.reasoning. Choose low, medium,
   or high confidence. Use diagnosis.question for one follow-up, or "" if none is needed.
-- Put a fresh review exercise in practice.question. Use the topics where relevant to the
-  skill gap, and keep the intended algorithm out of the exercise question. Include a
-  worked answer and at least two validation cases with string inputs and expected outputs.
+- In solution.approach, explain the intended algorithm for the original problem and why it
+  works. In solution.time_complexity and solution.space_complexity, give the Big-O time and
+  auxiliary space bounds for that algorithm. Define the input sizes and explain each bound.
+  State whether space excludes the returned output. Use null for solution if the original
+  task cannot be recovered.
 
 Return only one JSON object matching this structure. Replace the example values.
 """ + json.dumps(IMPORT_EXAMPLE, indent=2)
@@ -98,17 +83,12 @@ Return only one JSON object matching this structure. Replace the example values.
 
 def parse_reply(stage, context, content):
     reply = read_object(content)
-    if stage in ("practice", "retest"):
-        return validate_exercise(reply, stage)
-    if stage == "diagnose":
-        diagnosis = validate_diagnosis(reply, context["attempt"], context.get("probe_answer"))
-        if context.get("probe_answer"):
-            diagnosis["question"] = ""
-        return diagnosis
-    result = text_fields(reply, "assessment", REPLY_EXAMPLES["assess"])
-    if result["outcome"] not in ("demonstrated", "partial", "needs practice", "unclear"):
-        raise TutorError("assessment.outcome must be demonstrated, partial, needs practice, or unclear.")
-    return result
+    if stage == "solve":
+        return text_fields(reply, "solution", SOLUTION_EXAMPLE)
+    diagnosis = validate_diagnosis(reply, context["attempt"], context.get("probe_answer"))
+    if context.get("probe_answer"):
+        diagnosis["question"] = ""
+    return diagnosis
 
 
 def unique_json_fields(pairs):
@@ -152,7 +132,7 @@ def read_object(content):
     return reply
 
 
-def check_fields(data, path, required, optional=()):
+def check_fields(data, path, required):
     if not isinstance(data, dict):
         raise TutorError("{} must be a JSON object.".format(path or "The submission"))
     prefix = path + "." if path else ""
@@ -160,7 +140,7 @@ def check_fields(data, path, required, optional=()):
         if field not in data:
             raise TutorError("Missing field {}{}.".format(prefix, field))
     for field in data:
-        if field not in required and field not in optional:
+        if field not in required:
             raise TutorError("Unexpected field {}{}.".format(prefix, field))
 
 
@@ -204,70 +184,29 @@ def validate_diagnosis(value, attempt, probe_answer=None, path="diagnosis"):
     return diagnosis
 
 
-def validate_exercise(value, path, legacy_cases=None):
-    optional = ("legacy_cases",) if legacy_cases is not None else ()
-    check_fields(value, path, EXERCISE_EXAMPLE, optional)
-    result = {field: text_value(value[field], path + "." + field)
-              for field in ("question", "answer_key")}
-    cases = value["validation_cases"]
-    if "legacy_cases" in value:
-        if value["legacy_cases"] != legacy_cases or cases != []:
-            raise TutorError(path + ".legacy_cases can be replaced by two or more structured validation_cases.")
-        return dict(result, validation_cases=[], legacy_cases=legacy_cases)
-    if not isinstance(cases, list) or len(cases) < 2:
-        raise TutorError(path + ".validation_cases must be a JSON array of at least two cases.")
-    result["validation_cases"] = [
-        text_fields(case, "{}.validation_cases[{}]".format(path, index), ("input", "expected_output"))
-        for index, case in enumerate(cases)
-    ]
-    return result
-
-
-def migrate_exercise(exercise):
-    cases = exercise["cases"]
-    entries = re.split(r"(?:^|\s+)Case \d+: ", cases)
-    parsed = [re.fullmatch(r"(.+), expected=(.+)\.", entry) for entry in entries[1:]]
-    result = dict(question=exercise["prompt"], answer_key=exercise["answer_key"], validation_cases=[])
-    if not entries[0] and len(parsed) >= 2 and all(parsed):
-        result["validation_cases"] = [dict(input=match[1], expected_output=match[2]) for match in parsed]
-    else:
-        result["legacy_cases"] = cases
-    return result
-
-
 def migrate_submission(problem_id, data):
-    if "attempt" in data:
-        return data
     migrated = data.copy()
-    migrated["problem"] = dict(leetcode_id=problem_id, statement=None, topics=[])
-    migrated["attempt"] = {field: migrated.pop(field) for field in ("notes", "reasoning")}
-    for field in ("practice", "retest"):
-        if field in migrated:
-            migrated[field] = migrate_exercise(migrated[field])
+    if "attempt" not in migrated:
+        migrated["problem"] = dict(leetcode_id=problem_id, statement=None, topics=[])
+        migrated["attempt"] = {field: migrated.pop(field) for field in ("notes", "reasoning")}
+    for field in ("practice", "practice_answer", "retest", "retest_answer", "retest_at", "assessment"):
+        migrated.pop(field, None)
+    migrated.setdefault("solution", None)
     return migrated
 
 
 def parse_import(content):
     reply = read_object(content)
-    if "notes" in reply and not isinstance(reply.get("problem"), dict):
-        check_fields(reply, "", ("problem", "notes", "reasoning", "diagnosis", "practice"))
-        problem = reply.pop("problem")
-        if type(problem) is int:
-            problem = str(problem)
-        if not isinstance(problem, str) or (problem and (
-                not re.fullmatch(r"[0-9]{1,9}", problem) or not int(problem))):
-            raise TutorError("problem must contain a numeric LeetCode ID or an empty string in the old format.")
-        reply["practice"] = text_fields(reply["practice"], "practice", ("prompt", "answer_key", "cases"))
-        reply = migrate_submission(int(problem) if problem else None, reply)
-        legacy_cases = reply["practice"].get("legacy_cases")
-    else:
-        legacy_cases = None
+    if "practice" in reply:
+        raise TutorError("This reply uses the older format. Use the current import prompt to include the intended solution.")
     check_fields(reply, "", IMPORT_EXAMPLE)
     problem = validate_problem(reply["problem"])
     attempt = text_fields(reply["attempt"], "attempt", IMPORT_EXAMPLE["attempt"])
+    solution = reply["solution"]
+    if solution is not None or problem["statement"] is not None:
+        solution = text_fields(solution, "solution", SOLUTION_EXAMPLE)
     data = dict(problem=problem, attempt=attempt,
-                diagnosis=validate_diagnosis(reply["diagnosis"], attempt),
-                practice=validate_exercise(reply["practice"], "practice", legacy_cases))
+                diagnosis=validate_diagnosis(reply["diagnosis"], attempt), solution=solution)
     return str(problem["leetcode_id"] or ""), data
 
 
@@ -283,7 +222,6 @@ def parse_edit(content, editable, data):
                                                data.get("probe_answer"), path="revision")
         if reply["revision"]["question"]:
             raise TutorError("revision.question must be empty after a follow-up was answered.")
-    for field in ("practice", "retest"):
-        if field in reply:
-            reply[field] = validate_exercise(reply[field], field, data[field].get("legacy_cases"))
+    if reply["solution"] is not None:
+        reply["solution"] = text_fields(reply["solution"], "solution", SOLUTION_EXAMPLE)
     return reply
