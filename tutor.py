@@ -20,6 +20,7 @@ DIAGNOSIS_EXAMPLE = {
 }
 SOLUTION_EXAMPLE = {
     "approach": "Intended algorithm for the original problem, with steps and why it works",
+    "python_code": "Complete Python 3 implementation as a string with escaped newlines",
     "time_complexity": "Big-O time bound, input size definitions, and what dominates the runtime",
     "space_complexity": "Big-O auxiliary space bound and what uses that space",
 }
@@ -42,9 +43,11 @@ question empty so the learner can proceed, retaining uncertainty in your explana
 Use problem.statement and problem.topics as context. Use a prior skill's exact label
 only if the evidence supports the same gap. The question field is a follow-up for the learner.""",
     "solve": """Give one intended solution for problem.statement, using problem.topics as context.
-Explain the algorithm step by step and why it is correct. Give the Big-O time and auxiliary
-space complexity for that algorithm. Define the input sizes, explain each bound, and state
-whether the space bound excludes the returned output.""",
+Explain the algorithm step by step and why it is correct. Put the complete Python 3 implementation
+in python_code as a JSON string with escaped newlines and no Markdown fences. Include required
+imports and the LeetCode signature when known. Give the Big-O time and auxiliary space complexity
+of that implementation. Define the input sizes, explain each bound, and state whether the space
+bound excludes the returned output.""",
 }
 
 REPLY_EXAMPLES = {
@@ -72,8 +75,10 @@ def import_instructions():
   and include that quote in attempt.notes or attempt.reasoning. Choose low, medium,
   or high confidence. Use diagnosis.question for one follow-up, or "" if none is needed.
 - In solution.approach, explain the intended algorithm for the original problem and why it
-  works. In solution.time_complexity and solution.space_complexity, give the Big-O time and
-  auxiliary space bounds for that algorithm. Define the input sizes and explain each bound.
+  works. In solution.python_code, include the complete Python 3 implementation, with required
+  imports and the LeetCode signature when known. Use a JSON string with escaped newlines and
+  no Markdown fences. In solution.time_complexity and solution.space_complexity, give the
+  Big-O time and auxiliary space bounds for that code. Define the input sizes and explain each bound.
   State whether space excludes the returned output. Use null for solution if the original
   task cannot be recovered.
 
@@ -84,7 +89,7 @@ Return only one JSON object matching this structure. Replace the example values.
 def parse_reply(stage, context, content):
     reply = read_object(content)
     if stage == "solve":
-        return text_fields(reply, "solution", SOLUTION_EXAMPLE)
+        return validate_solution(reply)
     diagnosis = validate_diagnosis(reply, context["attempt"], context.get("probe_answer"))
     if context.get("probe_answer"):
         diagnosis["question"] = ""
@@ -184,6 +189,24 @@ def validate_diagnosis(value, attempt, probe_answer=None, path="diagnosis"):
     return diagnosis
 
 
+def validate_solution(value, allow_missing_code=False):
+    check_fields(value, "solution", SOLUTION_EXAMPLE)
+    solution = {field: text_value(value[field], "solution." + field)
+                for field in SOLUTION_EXAMPLE if field != "python_code"}
+    code = value["python_code"]
+    if code is not None or not allow_missing_code:
+        text_value(code, "solution.python_code")
+        try:
+            compile(code, "<solution.python_code>", "exec", dont_inherit=True)
+        except SyntaxError as error:
+            raise TutorError("solution.python_code has invalid Python on line {}: {}."
+                             .format(error.lineno, error.msg)) from None
+        except (ValueError, RecursionError):
+            raise TutorError("solution.python_code must contain valid Python source.") from None
+    solution["python_code"] = code
+    return solution
+
+
 def migrate_submission(problem_id, data):
     migrated = data.copy()
     if "attempt" not in migrated:
@@ -192,6 +215,8 @@ def migrate_submission(problem_id, data):
     for field in ("practice", "practice_answer", "retest", "retest_answer", "retest_at", "assessment"):
         migrated.pop(field, None)
     migrated.setdefault("solution", None)
+    if migrated["solution"] is not None and "python_code" not in migrated["solution"]:
+        migrated["solution"] = dict(migrated["solution"], python_code=None)
     return migrated
 
 
@@ -204,7 +229,7 @@ def parse_import(content):
     attempt = text_fields(reply["attempt"], "attempt", IMPORT_EXAMPLE["attempt"])
     solution = reply["solution"]
     if solution is not None or problem["statement"] is not None:
-        solution = text_fields(solution, "solution", SOLUTION_EXAMPLE)
+        solution = validate_solution(solution)
     data = dict(problem=problem, attempt=attempt,
                 diagnosis=validate_diagnosis(reply["diagnosis"], attempt), solution=solution)
     return str(problem["leetcode_id"] or ""), data
@@ -223,5 +248,7 @@ def parse_edit(content, editable, data):
         if reply["revision"]["question"]:
             raise TutorError("revision.question must be empty after a follow-up was answered.")
     if reply["solution"] is not None:
-        reply["solution"] = text_fields(reply["solution"], "solution", SOLUTION_EXAMPLE)
+        previous = data["solution"]
+        allow_missing_code = previous is not None and previous["python_code"] is None
+        reply["solution"] = validate_solution(reply["solution"], allow_missing_code=allow_missing_code)
     return reply

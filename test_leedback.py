@@ -30,6 +30,7 @@ def submission():
         },
         "solution": {
             "approach": "Start a traversal in each unseen group.",
+            "python_code": "def count_groups(groups):\n    return len(groups)\n",
             "time_complexity": "O(V + E) for V vertices and E edges.",
             "space_complexity": "O(V) for visited vertices and the stack.",
         },
@@ -43,6 +44,12 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(data["problem"]["statement"], "Return the number of connected components.")
         self.assertEqual(data["problem"]["topics"], ["Graphs", "Depth-First Search"])
         self.assertEqual(data["solution"], submission()["solution"])
+
+    def test_invalid_python_code_reports_the_field_and_line(self):
+        data = submission()
+        data["solution"]["python_code"] = "def count_groups(groups):\nreturn len(groups)"
+        with self.assertRaisesRegex(TutorError, r"solution\.python_code.*line 2"):
+            parse_import(json.dumps(data))
 
     def test_missing_complexity_identifies_the_nested_field(self):
         data = submission()
@@ -119,9 +126,24 @@ class TerminalTests(unittest.TestCase):
         output = self.run_app("1", "1", "2", "q")
         statement = output.index("Return the number of connected components.")
         self.assertGreater(output.index("Start a traversal in each unseen group."), statement)
+        self.assertIn("Python code\ndef count_groups(groups):\n    return len(groups)", output)
         self.assertIn("Time complexity\nO(V + E) for V vertices and E edges.", output)
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute("SELECT rating, interval_days FROM reviews").fetchone(), ("got it", 3))
+
+    def test_solution_saved_before_python_code_can_still_be_revealed_and_edited(self):
+        self.run_app("q")
+        data = submission()
+        del data["solution"]["python_code"]
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO attempts (id, problem, data) VALUES (1, '42', ?)",
+                         (json.dumps(data),))
+        output = self.run_app("4", "1", "p", "e", json.dumps(submission()), "p", "b", "q")
+        self.assertIn("No Python code saved yet.", output)
+        self.assertIn("Python code\ndef count_groups(groups):", output)
+        with sqlite3.connect(self.path) as conn:
+            saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
+        self.assertEqual(saved["solution"], submission()["solution"])
 
     def test_legacy_database_removes_exercises_after_backing_up_and_preserves_reviews(self):
         self.run_app("q")

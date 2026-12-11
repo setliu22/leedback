@@ -287,6 +287,7 @@ def show_solution(solution):
         print("No intended solution saved.")
         return
     show("\nIntended solution\n" + solution["approach"])
+    show("\nPython code\n" + (solution["python_code"] or "No Python code saved yet."))
     show("\nTime complexity\n" + solution["time_complexity"])
     show("\nSpace complexity\n" + solution["space_complexity"])
 

@@ -21,10 +21,11 @@ An identical import opens the existing attempt, including any progress saved sin
 | `diagnosis.skill`, `diagnosis.evidence`, `diagnosis.explanation`, `diagnosis.confidence` | The suspected skill gap, an exact quote from your notes or reasoning, the rationale, and `"low"`, `"medium"`, or `"high"` confidence. |
 | `diagnosis.question` | Follow-up about your reasoning. Use `""` if no follow-up is needed. |
 | `solution.approach` | The intended algorithm for the original problem, with steps and a correctness explanation. |
-| `solution.time_complexity` | Big-O runtime with input sizes and an explanation of the bound. |
+| `solution.python_code` | Complete Python 3 implementation in a JSON string with escaped newlines. Leedback checks its syntax and displays the source when you reveal the solution. |
+| `solution.time_complexity` | Big-O runtime of the Python implementation with input sizes and an explanation of the bound. |
 | `solution.space_complexity` | Big-O auxiliary space with an explanation of the bound and whether it excludes the returned output. |
 
-Use `null` for `solution` when the original task is unavailable. For an older JSON reply, copy the current import prompt and generate a new reply. When opening an older database, Leedback saves a `*.pre-solutions-*.sqlite3` backup before migrating the records. The migration retains review history and clears generated exercises and their responses from the active journal.
+Use `null` for `solution` when the original task is unavailable. For an older JSON reply, copy the current import prompt and generate a new reply. Existing solutions without Python code stay available, and **Edit saved attempt** can fill their `solution.python_code` field. When opening an older database, Leedback saves a `*.pre-solutions-*.sqlite3` backup before migrating the records. The migration retains review history and clears generated exercises and their responses from the active journal.
 
 ## Browse and edit attempts
 
