@@ -440,21 +440,74 @@ def paste_tutor_reply(stage, context):
 def import_attempt(conn):
     print("Paste this request into the ChatGPT conversation about your attempt:\n")
     print(import_instructions())
-    print("\nCopy the JSON reply, then choose how to import it.")
+    read_prompt = make_import_prompt()
+    if read_prompt is not None:
+        print("\nPaste the full JSON here (Command-V or your terminal's paste shortcut), then press Enter.")
+        print("Type c to read from the clipboard, t for line-by-line paste, or b to cancel.")
+    else:
+        print("\nCopy the JSON reply, then choose how to import it.")
     while True:
-        source = choose({"c": "Read JSON from clipboard", "t": "Paste JSON in the terminal",
-                         "b": "Cancel import"})
-        if source == "b":
+        pasted = None
+        if read_prompt is None:
+            typed = choose({"c": "Read JSON from clipboard", "t": "Paste JSON in the terminal",
+                            "b": "Cancel import"})
+        else:
+            try:
+                typed, pasted = read_prompt()
+            except KeyboardInterrupt:
+                return None
+        source = typed.lower()
+        if source in ("b", ":back"):
             return None
         try:
-            reply = read_clipboard() if source == "c" else read_json_paste()
-            if reply is None:
-                return None
+            if source == "c":
+                reply = read_clipboard()
+            elif source == "t":
+                reply = read_json_paste()
+                if reply is None:
+                    return None
+            elif typed or pasted is not None:
+                reply = normalize_import_paste((typed or pasted).strip())
+            else:
+                continue
             problem, data = parse_import(reply)
         except TutorError as error:
             show(str(error))
             continue
         return save_import(conn, problem, data)
+
+
+def make_import_prompt():
+    if not (sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("TERM") == "dumb":
+        return None
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.key_binding import KeyBindings
+        from prompt_toolkit.keys import Keys
+    except ImportError:
+        return None
+
+    bindings = KeyBindings()
+    pasted = None
+
+    @bindings.add(Keys.BracketedPaste)
+    def capture_paste(event):
+        nonlocal pasted
+        pasted = event.data
+        event.current_buffer.reset()
+
+    def message():
+        return "> " if pasted is None else "> [Pasted {:,} characters] ".format(len(pasted))
+
+    session = PromptSession(key_bindings=bindings)
+
+    def read():
+        nonlocal pasted
+        pasted = None
+        typed = session.prompt(message)
+        return typed.strip(), pasted
+
+    return read
 
 
 def read_clipboard():

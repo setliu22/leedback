@@ -1,10 +1,12 @@
 import io
+import importlib.util
 import json
 import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -173,6 +175,55 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Invalid JSON", output.getvalue())
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute("SELECT problem FROM attempts").fetchall(), [("42",)])
+
+    @unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("prompt_toolkit"),
+                         "requires a POSIX terminal and prompt-toolkit")
+    def test_terminal_paste_previews_full_json_and_waits_for_enter(self):
+        import pty
+        import select
+
+        data = submission()
+        data["attempt"]["notes"] += "\n" + "pasted content résumé π.\n" * 900
+        payload = "```json\n" + json.dumps(data, ensure_ascii=False, indent=2) + "\n```\n"
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        output = bytearray()
+
+        def read_until(marker):
+            deadline = time.monotonic() + 4
+            while marker not in output:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                    self.fail("Terminal output did not include {!r}.".format(marker))
+                output.extend(os.read(master, 65536))
+
+        with subprocess.Popen([sys.executable, str(ROOT / "app.py")], stdin=slave, stdout=slave, stderr=slave,
+                              env=dict(os.environ, LEEDBACK_DB=str(self.path), TERM="xterm-256color",
+                                       PROMPT_TOOLKIT_NO_CPR="1")) as process:
+            os.close(slave)
+            try:
+                read_until(b"Quit")
+                os.write(master, b"3\r")
+                read_until(b"\x1b[?2004h")
+                paste = b"\x1b[200~" + payload.encode("utf-8") + b"\x1b[201~"
+                while paste:
+                    paste = paste[os.write(master, paste):]
+                read_until("[Pasted {:,} characters]".format(len(payload)).encode())
+                self.assertNotIn(b"pasted content", output)
+                with sqlite3.connect(self.path) as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM attempts").fetchone(), (0,))
+                os.write(master, b"\r")
+                read_until(b"Back to menu")
+                os.write(master, b"b\rq\r")
+                self.assertEqual(process.wait(timeout=4), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+        with sqlite3.connect(self.path) as conn:
+            saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
+        self.assertEqual(saved["attempt"]["notes"], data["attempt"]["notes"].strip())
+        self.assertEqual(saved["solution"], data["solution"])
 
     def test_legacy_database_removes_exercises_after_backing_up_and_preserves_reviews(self):
         self.run_app("q")

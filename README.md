@@ -2,15 +2,17 @@
 
 Leedback is a local terminal journal for tracking LeetCode weaknesses and reviewing problems over time. From the project folder, run `python3 app.py` with Python 3.7 or later.
 
+For the interactive paste preview, install `python3 -m pip install -r requirements.txt`.
+
 ## Import a weakness
 
 1. In Leedback, choose **Import from ChatGPT**. Copy the printed request into the ChatGPT conversation where you discussed your attempt.
-2. Copy ChatGPT's entire JSON reply, then choose **Read JSON from clipboard** (`c`). Leedback reads it all at once, including indented Python code. **Paste JSON in the terminal** (`t`) is also available.
+2. Copy ChatGPT's entire JSON reply and paste with **Command‑V** (or your terminal's paste shortcut). Leedback displays a preview like `[Pasted 2,000 characters]`. Press **Enter** to import it, or paste again to replace it.
 3. Leedback saves the original task, your attempt, the diagnosis, and an intended solution with its complexity in SQLite. If the diagnosis includes a follow-up, answer it from the saved attempt before reviewing the problem in the scheduled queue.
 
 An identical import opens the existing attempt, including any progress saved since the original import. Changed notes, reasoning, diagnosis, or solution details create a new attempt.
 
-Clipboard import works with `pbpaste` on macOS, PowerShell on Windows, or `wl-paste`, `xclip`, or `xsel` in Linux desktop sessions. Clipboard import accepts multiline replies beyond the terminal paste limit.
+The paste preview requires a terminal that supports bracketed paste. Type `c` then Enter to read directly from the clipboard, or `t` then Enter for line-by-line paste. The preview and direct clipboard import both preserve multiline Python code and bypass the line-by-line paste limit. Clipboard import uses `pbpaste` on macOS, PowerShell on Windows, or `wl-paste`, `xclip`, or `xsel` in Linux desktop sessions.
 
 ### JSON fields
 
