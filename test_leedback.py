@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sqlite3
@@ -5,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+import app
 from tutor import TutorError, parse_import
 
 
@@ -80,7 +84,7 @@ class TerminalTests(unittest.TestCase):
     def test_topic_menu_draws_only_matching_original_problems_and_keeps_solutions_hidden(self):
         other = submission()
         other["problem"].update(leetcode_id=43, topics=["Strings"], statement="Find a repeating substring.")
-        output = self.run_app("3", json.dumps(submission()), "b", "3", json.dumps(other), "b",
+        output = self.run_app("3", "t", json.dumps(submission()), "b", "3", "t", json.dumps(other), "b",
                               "6", "2", "b", "b", "q")
         topic_output = output.split("Graphs · Attempt")[1]
         self.assertIn("Return the number of connected components.", topic_output)
@@ -91,7 +95,7 @@ class TerminalTests(unittest.TestCase):
         edited = submission()
         edited["problem"].update(leetcode_id=84, topics=["Graph Traversal"])
         edited["solution"]["space_complexity"] = "O(V) auxiliary memory."
-        self.run_app("3", json.dumps(submission()), "b", "q")
+        self.run_app("3", "t", json.dumps(submission()), "b", "q")
         with sqlite3.connect(self.path) as conn:
             conn.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) "
                          "VALUES (1, 'got it', 3, '2030-01-01')")
@@ -122,7 +126,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(data["solution"], submission()["solution"])
 
     def test_review_shows_original_problem_then_solution_and_records_rating(self):
-        self.run_app("3", json.dumps(submission()), "b", "q")
+        self.run_app("3", "t", json.dumps(submission()), "b", "q")
         output = self.run_app("1", "1", "2", "q")
         statement = output.index("Return the number of connected components.")
         self.assertGreater(output.index("Start a traversal in each unseen group."), statement)
@@ -144,6 +148,31 @@ class TerminalTests(unittest.TestCase):
         with sqlite3.connect(self.path) as conn:
             saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
         self.assertEqual(saved["solution"], submission()["solution"])
+
+    def test_clipboard_import_reads_full_json_above_terminal_paste_limit(self):
+        data = submission()
+        data["attempt"]["notes"] += "\n" + "# Résumé: π\n" * 2000 + "# End of the notes."
+        payload = "```json\n" + json.dumps(data, ensure_ascii=False, indent=2) + "\n```\n"
+        with patch.dict(os.environ, LEEDBACK_DB=str(self.path)), \
+                patch("builtins.input", side_effect=["3", "c", "b", "q"]), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, payload)), \
+                redirect_stdout(io.StringIO()):
+            app.main()
+        with sqlite3.connect(self.path) as conn:
+            saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
+        self.assertEqual(saved["attempt"]["notes"], data["attempt"]["notes"])
+        self.assertEqual(saved["solution"], data["solution"])
+
+    def test_invalid_clipboard_json_returns_to_source_selection(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, LEEDBACK_DB=str(self.path)), \
+                patch("builtins.input", side_effect=["3", "c", "t", json.dumps(submission()), "b", "q"]), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "{broken")), \
+                redirect_stdout(output):
+            app.main()
+        self.assertIn("Invalid JSON", output.getvalue())
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT problem FROM attempts").fetchall(), [("42",)])
 
     def test_legacy_database_removes_exercises_after_backing_up_and_preserves_reviews(self):
         self.run_app("q")

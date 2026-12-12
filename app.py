@@ -3,6 +3,8 @@ import os
 import random
 import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from datetime import date, timedelta
@@ -438,16 +440,45 @@ def paste_tutor_reply(stage, context):
 def import_attempt(conn):
     print("Paste this request into the ChatGPT conversation about your attempt:\n")
     print(import_instructions())
+    print("\nCopy the JSON reply, then choose how to import it.")
     while True:
-        reply = read_json_paste()
-        if reply is None:
+        source = choose({"c": "Read JSON from clipboard", "t": "Paste JSON in the terminal",
+                         "b": "Cancel import"})
+        if source == "b":
             return None
         try:
+            reply = read_clipboard() if source == "c" else read_json_paste()
+            if reply is None:
+                return None
             problem, data = parse_import(reply)
         except TutorError as error:
             show(str(error))
             continue
         return save_import(conn, problem, data)
+
+
+def read_clipboard():
+    env = None
+    if sys.platform == "darwin":
+        commands = [("pbpaste", "-Prefer", "txt")]
+        env = dict(os.environ, LC_ALL="en_US.UTF-8")
+    elif sys.platform == "win32":
+        commands = [("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Clipboard -Raw")]
+    else:
+        commands = [("wl-paste", "--no-newline", "--type", "text"),
+                    ("xclip", "-selection", "clipboard", "-o"), ("xsel", "--clipboard", "--output")]
+    for command in commands:
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, encoding="utf-8-sig", env=env,
+                                    timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            continue
+        if not result.stdout.strip():
+            raise TutorError("The clipboard has no text. Copy the JSON reply and try again.")
+        return normalize_import_paste(result.stdout.strip())
+    raise TutorError("Could not read the clipboard. Try again or choose terminal paste.")
 
 
 def read_json_paste(label="Paste ChatGPT's JSON reply and press Enter.", max_length=16000):
