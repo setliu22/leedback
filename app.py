@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from tutor import (TutorError, import_instructions, instructions, migrate_submission,
@@ -65,59 +65,42 @@ def records(conn, where="", args=()):
         "SELECT * FROM attempts " + where + " ORDER BY id DESC", args)]
 
 
-def next_stage(data):
-    diagnosis = active_diagnosis(data)
-    if not diagnosis:
-        return "diagnose"
-    if diagnosis["question"]:
-        return "probe"
+def tutor_actions(data):
+    actions = {}
+    if not active_diagnosis(data):
+        actions["1"] = "diagnose"
     if data["solution"] is None and data["problem"]["statement"]:
-        return "solve"
-    return None
+        actions["s" if actions else "1"] = "solve"
+    return actions
 
 
-def advance(conn, row, stage, response):
-    data = row["data"].copy()
-    expected = next_stage(data)
-    if stage != expected or stage is None:
-        raise TutorError("This step has already changed. Reload the attempt.")
-    if stage == "probe" and not response:
-        raise TutorError("Enter a response before continuing.")
-    if stage in ("diagnose", "probe"):
+def save_tutor_step(conn, row, stage):
+    data = row["data"]
+    context = {"problem": data["problem"]}
+    if stage == "diagnose":
         previous = []
         for prior in records(conn, "WHERE id < ?", (row["id"],)):
-            prior_data = prior["data"]
-            if "diagnosis" in prior_data:
-                hypothesis = prior_data.get("revision", prior_data["diagnosis"])
+            hypothesis = active_diagnosis(prior["data"])
+            if hypothesis:
                 item = {"skill": hypothesis["skill"]}
                 if row["problem"] and row["problem"] == prior["problem"]:
                     item["same_problem"] = True
                     item["confidence"] = hypothesis["confidence"]
                 previous.append(item)
         previous.sort(key=lambda item: not item.get("same_problem"))
-        context = dict(data, prior_skills=previous[:30])
-        if stage == "probe":
-            context["probe_answer"] = response
-            revision = paste_tutor_reply("diagnose", context)
-            if revision is None:
+        context.update(attempt=data["attempt"], prior_skills=previous[:30])
+    while True:
+        try:
+            reply = paste_tutor_reply(stage, context)
+        except TutorError as error:
+            show(str(error))
+            if choose({"r": "Retry this step", "b": "Back to attempt"}) == "b":
                 return
-            data.update(revision=revision, probe_answer=response)
         else:
-            diagnosis = paste_tutor_reply(stage, context)
-            if diagnosis is None:
-                return
-            data["diagnosis"] = diagnosis
-    else:
-        context = {"problem": data["problem"], "diagnosis": active_diagnosis(data)}
-        solution = paste_tutor_reply(stage, context)
-        if solution is None:
-            return
-        data["solution"] = solution
-    with conn:
-        updated = conn.execute("UPDATE attempts SET data=?, version=version+1 WHERE id=? AND version=?",
-                               (json.dumps(data), row["id"], row["version"]))
-        if not updated.rowcount:
-            raise TutorError("This attempt changed. Reload to see the saved step.")
+            break
+    field = "diagnosis" if stage == "diagnose" else "solution"
+    if reply is not None and not update_attempt(conn, row, dict(data, **{field: reply})):
+        print("This attempt changed while you were working. The latest copy will open below.")
 
 
 def show(text):
@@ -189,6 +172,36 @@ def save_attempt(conn, problem, data):
     return cursor.lastrowid
 
 
+def update_attempt(conn, row, data):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if get_attempt(conn, row["id"]) != row:
+            return False
+        conn.execute("UPDATE attempts SET problem=?, data=?, version=version+1 WHERE id=?",
+                     (str(data["problem"]["leetcode_id"] or ""), json.dumps(data), row["id"]))
+    return True
+
+
+def saved_follow_up(data):
+    if "follow_up" in data:
+        return data["follow_up"]
+    if "probe_answer" in data and "diagnosis" in data:
+        return {"question": data["diagnosis"]["question"], "answer": data["probe_answer"]}
+    return None
+
+
+def save_follow_up(conn, row):
+    answer = read_response()
+    if answer is None:
+        return
+    data = row["data"]
+    follow_up = {"question": data["diagnosis"]["question"], "answer": answer}
+    if update_attempt(conn, row, dict(data, follow_up=follow_up)):
+        print("Follow-up answer saved.")
+    else:
+        print("This attempt changed before the answer could be saved. Please try again.")
+
+
 def save_import(conn, problem, data):
     with conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -225,12 +238,12 @@ def edit_attempt(conn, row):
     if edited == editable:
         print("No changes to save.")
         return
-    with conn:
-        updated = conn.execute("UPDATE attempts SET problem=?, data=?, version=version+1 "
-                               "WHERE id=? AND version=?",
-                               (str(edited["problem"]["leetcode_id"] or ""),
-                                json.dumps(dict(data, **edited)), row["id"], row["version"]))
-    print("Saved changes." if updated.rowcount else "This attempt changed. Reopen it to edit the latest copy.")
+    updated = dict(data, **edited)
+    follow_up = saved_follow_up(data)
+    if follow_up and "diagnosis" in edited and edited["diagnosis"]["question"] != follow_up["question"]:
+        updated["follow_up"] = follow_up
+    print("Saved changes." if update_attempt(conn, row, updated)
+          else "This attempt changed. Reopen it to edit the latest copy.")
 
 
 def delete_attempt(conn, row):
@@ -304,18 +317,12 @@ def show_submission(row):
     show_problem(data["problem"])
     show("\nCode or notes\n" + data["attempt"]["notes"])
     show("\nReasoning\n" + data["attempt"]["reasoning"])
-    if "diagnosis" in data:
-        print("\nDiagnosis hypothesis")
-        diagnosis = data["diagnosis"]
-        show_hypothesis(diagnosis)
-        if diagnosis["question"]:
-            show("Follow-up: " + diagnosis["question"])
+    show_diagnosis(data)
     show_solution(data["solution"])
 
 
 ACTIONS = {
     "diagnose": "Diagnose this attempt",
-    "probe": "Answer the follow-up",
     "solve": "Get the intended solution and complexity",
 }
 
@@ -328,13 +335,16 @@ def view_attempt(conn, attempt_id):
             print("This attempt is no longer available.")
             return
         data = row["data"]
-        stage = next_stage(data)
+        actions = tutor_actions(data)
         if row != displayed:
-            show_attempt_summary(row, stage)
+            show_attempt_summary(row)
             displayed = row
-        options = {}
-        if stage:
-            options["1"] = ACTIONS[stage]
+        options = {key: ACTIONS[stage] for key, stage in actions.items()}
+        question = data.get("diagnosis", {}).get("question")
+        if question:
+            follow_up = saved_follow_up(data)
+            options["f"] = ("Edit follow-up answer" if follow_up and follow_up["question"] == question
+                            else "Answer the follow-up (optional)")
         if data["solution"] is not None:
             options["p"] = "Reveal intended solution and complexity"
         options["o"] = "Read original problem"
@@ -365,37 +375,37 @@ def view_attempt(conn, attempt_id):
             show_solution(data["solution"])
         elif selection == "o":
             show_problem(data["problem"])
+        elif selection == "f":
+            save_follow_up(conn, row)
         else:
-            response = ""
-            if stage == "probe":
-                response = read_response()
-                if response is None:
-                    continue
-            while True:
-                try:
-                    advance(conn, row, stage, response)
-                    break
-                except TutorError as error:
-                    show(str(error))
-                    if choose({"r": "Retry this step", "b": "Back to attempt"}) == "b":
-                        break
+            save_tutor_step(conn, row, actions[selection])
 
 
-def show_attempt_summary(row, stage):
+def show_attempt_summary(row):
     data = row["data"]
     print("\n" + title(row))
     if data["problem"]["topics"]:
         show("Topics: " + ", ".join(data["problem"]["topics"]))
-    if "diagnosis" in data:
-        print("\nDiagnosis hypothesis")
-        show_hypothesis(data["diagnosis"])
-    if "probe_answer" in data:
-        show("Follow-up: " + data["diagnosis"]["question"])
-        show("Your answer: " + data["probe_answer"])
-        print("\nUpdated hypothesis")
+    show_diagnosis(data)
+
+
+def show_diagnosis(data):
+    diagnosis = data.get("diagnosis")
+    if not diagnosis:
+        return
+    print("\nDiagnosis hypothesis")
+    show_hypothesis(diagnosis)
+    question = diagnosis["question"]
+    if question:
+        show("Follow-up (optional): " + question)
+    follow_up = saved_follow_up(data)
+    if follow_up:
+        if follow_up["question"] and follow_up["question"] != question:
+            show("Earlier follow-up: " + follow_up["question"])
+        show("Your answer: " + follow_up["answer"])
+    if "revision" in data:
+        print("\nEarlier diagnosis revision")
         show_hypothesis(data["revision"])
-    elif stage == "probe":
-        show("Follow-up: " + data["diagnosis"]["question"])
 
 
 def show_skills(conn):
@@ -553,10 +563,14 @@ def due_cards(conn, today):
     cards = []
     for row in reversed(records(conn)):
         data = row["data"]
-        if not data["problem"]["statement"] or not data["solution"] or next_stage(data) == "probe":
+        if not data["problem"]["statement"] or not data["solution"]:
             continue
         review = latest.get(row["id"])
-        due = review["due"] if review else row["created"][:10]
+        if review:
+            due = review["due"]
+        else:
+            created = datetime.fromisoformat(row["created"]).replace(tzinfo=timezone.utc)
+            due = created.astimezone().date().isoformat()
         if due <= today.isoformat():
             cards.append((due, row, review))
     return sorted(cards, key=lambda card: (card[0], card[1]["id"]))
@@ -567,11 +581,6 @@ def review_due(conn):
     cards = due_cards(conn, today)
     if not cards:
         print("No questions due today.")
-        for row in records(conn):
-            data = row["data"]
-            if data["solution"] and data["problem"]["statement"] and next_stage(data) == "probe":
-                print("Complete the follow-up in {} to make its original problem available for review."
-                      .format(title(row)))
         return
     print("{} due".format(len(cards)))
     for _, row, previous in cards:
@@ -592,8 +601,10 @@ def review_due(conn):
         due = (today + timedelta(days=interval)).isoformat()
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if get_attempt(conn, row["id"]) != row:
-                print("This attempt changed. Reopen reviews to continue.")
+            latest = conn.execute("SELECT * FROM reviews WHERE attempt_id=? ORDER BY id DESC LIMIT 1",
+                                  (row["id"],)).fetchone()
+            if get_attempt(conn, row["id"]) != row or latest != previous:
+                print("This review card changed. Reopen reviews to continue.")
                 return
             conn.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) VALUES (?, ?, ?, ?)",
                          (row["id"], "again" if rating == "1" else "got it", interval, due))
@@ -603,10 +614,15 @@ def review_due(conn):
 def practice_by_topic(conn):
     topics = {}
     for row in records(conn):
-        problem = row["data"]["problem"]
+        data = row["data"]
+        problem = data["problem"]
         if problem["statement"]:
             for label in problem["topics"]:
-                topics.setdefault(label.casefold(), (label, {}))[1].setdefault(row["problem"] or row["id"], row)
+                by_problem = topics.setdefault(label.casefold(), (label, {}))[1]
+                key = row["problem"] or row["id"]
+                current = by_problem.get(key)
+                if current is None or (not current["data"]["solution"] and data["solution"]):
+                    by_problem[key] = row
     if not topics:
         print("No saved problems with topics yet. Add a statement and topics to an attempt or import them.")
         return

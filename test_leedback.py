@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -7,8 +8,11 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+import app
 from tutor import TutorError, parse_import
 
 
@@ -109,10 +113,11 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(json.loads(raw)["problem"]["topics"], ["Graph Traversal"])
 
     def test_manual_attempt_uses_topics_in_diagnosis_and_solution_prompts(self):
+        diagnosis = dict(submission()["diagnosis"], question="What if there is an isolated node?")
         output = self.run_app(
             "5", "42", "I only visited node zero.", ":end", "I assumed connectivity.", ":end",
             "Return the number of connected components.", ":end", "Graphs, Graphs", "1",
-            json.dumps(submission()["diagnosis"]), "1", json.dumps(submission()["solution"]), "b", "q",
+            json.dumps(diagnosis), "1", json.dumps(submission()["solution"]), "b", "q",
         )
         prompts = output.split("Input context follows.")[1:]
         self.assertEqual(len(prompts), 2)
@@ -124,7 +129,9 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(data["solution"], submission()["solution"])
 
     def test_review_shows_original_problem_then_solution_and_records_rating(self):
-        self.run_app("3", "t", json.dumps(submission()), "b", "q")
+        data = submission()
+        data["diagnosis"]["question"] = "What if there is an isolated node?"
+        self.run_app("3", "t", json.dumps(data), "b", "q")
         output = self.run_app("1", "1", "2", "q")
         statement = output.index("Return the number of connected components.")
         self.assertGreater(output.index("Start a traversal in each unseen group."), statement)
@@ -132,6 +139,44 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Time complexity\nO(V + E) for V vertices and E edges.", output)
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute("SELECT rating, interval_days FROM reviews").fetchone(), ("got it", 3))
+
+    def test_review_does_not_add_a_rating_if_another_session_already_reviewed_it(self):
+        self.run_app("3", "t", json.dumps(submission()), "b", "q")
+
+        def choose_rating(options):
+            if "s" not in options:
+                return "1"
+            with closing(sqlite3.connect(self.path)) as other, other:
+                other.execute("INSERT INTO reviews (attempt_id, rating, interval_days, due) "
+                              "VALUES (1, 'again', 1, '2030-01-01')")
+            return "2"
+
+        with patch.dict(os.environ, LEEDBACK_DB=str(self.path)), closing(app.db()) as conn, \
+                patch.object(app, "choose", side_effect=choose_rating), redirect_stdout(io.StringIO()):
+            app.review_due(conn)
+            self.assertEqual([row[0] for row in conn.execute("SELECT rating FROM reviews")], ["again"])
+
+    def test_follow_up_is_saved_and_shown_without_a_tutor_reply(self):
+        data = submission()
+        data["diagnosis"]["question"] = "What if there is an isolated node?"
+        self.run_app("3", "t", json.dumps(data), "b", "q")
+        output = self.run_app("4", "1", "f", "It counts as a component.", "b", "q")
+        self.assertIn("Your answer: It counts as a component.", output)
+        self.assertNotIn("Input context follows.", output)
+        output = self.run_app("4", "1", "v", "b", "q")
+        self.assertEqual(output.count("Your answer: It counts as a component."), 2)
+        with sqlite3.connect(self.path) as conn:
+            saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
+        self.assertEqual(saved["diagnosis"], data["diagnosis"])
+        self.assertEqual(saved["solution"], data["solution"])
+
+    def test_topic_practice_uses_a_saved_solution_when_newer_attempt_lacks_one(self):
+        self.run_app("3", "t", json.dumps(submission()), "b", "q")
+        self.run_app("5", "42", "Another attempt.", ":end", "Testing a different idea.", ":end",
+                     "Return the number of connected components.", ":end", "Graphs", "b", "q")
+        output = self.run_app("6", "2", "1", "b", "b", "q")
+        self.assertIn("Graphs (1)", output)
+        self.assertIn("Start a traversal in each unseen group.", output)
 
     def test_solution_saved_before_python_code_can_still_be_revealed_and_edited(self):
         self.run_app("q")

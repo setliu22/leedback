@@ -36,10 +36,9 @@ PROMPTS = {
     "diagnose": """Infer one narrow skill gap as a hypothesis. Distinguish neighboring skills
 such as recognizing an LIS reduction, defining tails, updating it with binary search,
 and removing one dimension via sorting. Quote verbatim a short excerpt from the current
-attempt or probe answer as evidence. Explain why it supports the hypothesis and any plausible
+attempt as evidence. Explain why it supports the hypothesis and any plausible
 alternative. Use low, medium, or high confidence. If the evidence is ambiguous, ask one short
-question that distinguishes the candidates. After a probe, update the hypothesis and leave the
-question empty so the learner can proceed, retaining uncertainty in your explanation.
+optional reflection question that distinguishes the candidates. Otherwise leave question empty.
 Use problem.statement and problem.topics as context. Use a prior skill's exact label
 only if the evidence supports the same gap. The question field is a follow-up for the learner.""",
     "solve": """Give one intended solution for problem.statement, using problem.topics as context.
@@ -73,7 +72,7 @@ def import_instructions():
   such as Arrays, Graphs, Binary Search, or Greedy. Use [] if the topics are unknown.
 - Identify one specific skill gap. Quote my exact words or code in diagnosis.evidence
   and include that quote in attempt.notes or attempt.reasoning. Choose low, medium,
-  or high confidence. Use diagnosis.question for one follow-up, or "" if none is needed.
+  or high confidence. Use diagnosis.question for one optional reflection question, or "" if none is needed.
 - In solution.approach, explain the intended algorithm for the original problem and why it
   works. In solution.python_code, include the complete Python 3 implementation, with required
   imports and the LeetCode signature when known. Use a JSON string with escaped newlines and
@@ -90,10 +89,7 @@ def parse_reply(stage, context, content):
     reply = read_object(content)
     if stage == "solve":
         return validate_solution(reply)
-    diagnosis = validate_diagnosis(reply, context["attempt"], context.get("probe_answer"))
-    if context.get("probe_answer"):
-        diagnosis["question"] = ""
-    return diagnosis
+    return validate_diagnosis(reply, context["attempt"])
 
 
 def unique_json_fields(pairs):
