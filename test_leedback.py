@@ -32,7 +32,6 @@ def submission():
             "evidence": "I only visited node zero.",
             "explanation": "The loop must consider every node.",
             "confidence": "high",
-            "question": "",
         },
         "solution": {
             "approach": "Start a traversal in each unseen group.",
@@ -50,6 +49,12 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(data["problem"]["statement"], "Return the number of connected components.")
         self.assertEqual(data["problem"]["topics"], ["Graphs", "Depth-First Search"])
         self.assertEqual(data["solution"], submission()["solution"])
+
+    def test_older_imports_drop_the_removed_diagnosis_question(self):
+        old = submission()
+        old["diagnosis"]["question"] = "What about an isolated node?"
+        _, saved = parse_import(json.dumps(old))
+        self.assertEqual(saved["diagnosis"], submission()["diagnosis"])
 
     def test_invalid_python_code_reports_the_field_and_line(self):
         data = submission()
@@ -113,11 +118,10 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(json.loads(raw)["problem"]["topics"], ["Graph Traversal"])
 
     def test_manual_attempt_uses_topics_in_diagnosis_and_solution_prompts(self):
-        diagnosis = dict(submission()["diagnosis"], question="What if there is an isolated node?")
         output = self.run_app(
             "5", "42", "I only visited node zero.", ":end", "I assumed connectivity.", ":end",
             "Return the number of connected components.", ":end", "Graphs, Graphs", "1",
-            json.dumps(diagnosis), "1", json.dumps(submission()["solution"]), "b", "q",
+            json.dumps(submission()["diagnosis"]), "1", json.dumps(submission()["solution"]), "b", "q",
         )
         prompts = output.split("Input context follows.")[1:]
         self.assertEqual(len(prompts), 2)
@@ -156,19 +160,23 @@ class TerminalTests(unittest.TestCase):
             app.review_due(conn)
             self.assertEqual([row[0] for row in conn.execute("SELECT rating FROM reviews")], ["again"])
 
-    def test_follow_up_is_saved_and_shown_without_a_tutor_reply(self):
+    def test_existing_attempts_drop_follow_up_data_from_storage_and_views(self):
+        self.run_app("q")
         data = submission()
-        data["diagnosis"]["question"] = "What if there is an isolated node?"
-        self.run_app("3", "t", json.dumps(data), "b", "q")
-        output = self.run_app("4", "1", "f", "It counts as a component.", "b", "q")
-        self.assertIn("Your answer: It counts as a component.", output)
-        self.assertNotIn("Input context follows.", output)
+        question = "What if there is an isolated node?"
+        answer = "It counts as a component."
+        data["diagnosis"]["question"] = question
+        data.update(follow_up={"question": question, "answer": answer}, probe_answer=answer,
+                    revision=dict(data["diagnosis"], question=""))
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO attempts (id, problem, data) VALUES (1, '42', ?)", (json.dumps(data),))
         output = self.run_app("4", "1", "v", "b", "q")
-        self.assertEqual(output.count("Your answer: It counts as a component."), 2)
+        self.assertNotIn(question, output)
+        self.assertNotIn(answer, output)
+        self.assertNotIn("  f  ", output)
         with sqlite3.connect(self.path) as conn:
             saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
-        self.assertEqual(saved["diagnosis"], data["diagnosis"])
-        self.assertEqual(saved["solution"], data["solution"])
+        self.assertEqual(saved, submission())
 
     def test_topic_practice_uses_a_saved_solution_when_newer_attempt_lacks_one(self):
         self.run_app("3", "t", json.dumps(submission()), "b", "q")
@@ -266,7 +274,7 @@ class TerminalTests(unittest.TestCase):
         self.assertNotIn("practice", data)
         self.assertNotIn("practice_answer", data)
         self.assertIsNone(data["solution"])
-        self.assertEqual(data["probe_answer"], "My follow-up response")
+        self.assertNotIn("probe_answer", data)
         backups = list(self.path.parent.glob("*.pre-solutions-*.sqlite3"))
         self.assertEqual(len(backups), 1)
         with sqlite3.connect(backups[0]) as backup:

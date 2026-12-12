@@ -67,7 +67,7 @@ def records(conn, where="", args=()):
 
 def tutor_actions(data):
     actions = {}
-    if not active_diagnosis(data):
+    if not data.get("diagnosis"):
         actions["1"] = "diagnose"
     if data["solution"] is None and data["problem"]["statement"]:
         actions["s" if actions else "1"] = "solve"
@@ -80,7 +80,7 @@ def save_tutor_step(conn, row, stage):
     if stage == "diagnose":
         previous = []
         for prior in records(conn, "WHERE id < ?", (row["id"],)):
-            hypothesis = active_diagnosis(prior["data"])
+            hypothesis = prior["data"].get("diagnosis")
             if hypothesis:
                 item = {"skill": hypothesis["skill"]}
                 if row["problem"] and row["problem"] == prior["problem"]:
@@ -124,17 +124,6 @@ def read_block(label, optional=False):
             lines.clear()
         else:
             lines.append(line)
-
-
-def read_response():
-    print("\nType your answer and press Enter. Use :back to cancel.")
-    while True:
-        response = input("> ").strip()
-        if response == ":back":
-            return None
-        if 0 < len(response) <= 16000:
-            return response
-        print("Enter an answer between 1 and 16,000 characters, or use :back.")
 
 
 def get_attempt(conn, attempt_id):
@@ -182,26 +171,6 @@ def update_attempt(conn, row, data):
     return True
 
 
-def saved_follow_up(data):
-    if "follow_up" in data:
-        return data["follow_up"]
-    if "probe_answer" in data and "diagnosis" in data:
-        return {"question": data["diagnosis"]["question"], "answer": data["probe_answer"]}
-    return None
-
-
-def save_follow_up(conn, row):
-    answer = read_response()
-    if answer is None:
-        return
-    data = row["data"]
-    follow_up = {"question": data["diagnosis"]["question"], "answer": answer}
-    if update_attempt(conn, row, dict(data, follow_up=follow_up)):
-        print("Follow-up answer saved.")
-    else:
-        print("This attempt changed before the answer could be saved. Please try again.")
-
-
 def save_import(conn, problem, data):
     with conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -220,10 +189,10 @@ def save_import(conn, problem, data):
 
 def edit_attempt(conn, row):
     data = row["data"]
-    editable = {key: data[key] for key in ("problem", "attempt", "diagnosis", "revision", "solution")
+    editable = {key: data[key] for key in ("problem", "attempt", "diagnosis", "solution")
                 if key in data}
     print("\nCopy the saved JSON below, revise the fields you want, then paste the full object.")
-    print("Your saved responses and review history carry over.")
+    print("Your review history carries over.")
     print(json.dumps(editable, indent=2, ensure_ascii=True))
     while True:
         content = read_json_paste("Paste the edited JSON and press Enter.", max_length=None)
@@ -238,11 +207,7 @@ def edit_attempt(conn, row):
     if edited == editable:
         print("No changes to save.")
         return
-    updated = dict(data, **edited)
-    follow_up = saved_follow_up(data)
-    if follow_up and "diagnosis" in edited and edited["diagnosis"]["question"] != follow_up["question"]:
-        updated["follow_up"] = follow_up
-    print("Saved changes." if update_attempt(conn, row, updated)
+    print("Saved changes." if update_attempt(conn, row, dict(data, **edited))
           else "This attempt changed. Reopen it to edit the latest copy.")
 
 
@@ -273,10 +238,6 @@ def show_hypothesis(diagnosis):
     show(diagnosis["explanation"])
 
 
-def active_diagnosis(data):
-    return data.get("revision", data.get("diagnosis"))
-
-
 def select_attempt(rows):
     if not rows:
         print("No saved attempts yet.")
@@ -284,7 +245,7 @@ def select_attempt(rows):
     options = {}
     for row in rows:
         data = row["data"]
-        diagnosis = active_diagnosis(data)
+        diagnosis = data.get("diagnosis")
         problem = "LeetCode #{}".format(row["problem"]) if row["problem"] else "Unnumbered problem"
         summary = diagnosis["skill"] if diagnosis else data["attempt"]["notes"].splitlines()[0]
         if len(summary) > 80:
@@ -340,11 +301,6 @@ def view_attempt(conn, attempt_id):
             show_attempt_summary(row)
             displayed = row
         options = {key: ACTIONS[stage] for key, stage in actions.items()}
-        question = data.get("diagnosis", {}).get("question")
-        if question:
-            follow_up = saved_follow_up(data)
-            options["f"] = ("Edit follow-up answer" if follow_up and follow_up["question"] == question
-                            else "Answer the follow-up (optional)")
         if data["solution"] is not None:
             options["p"] = "Reveal intended solution and complexity"
         options["o"] = "Read original problem"
@@ -375,8 +331,6 @@ def view_attempt(conn, attempt_id):
             show_solution(data["solution"])
         elif selection == "o":
             show_problem(data["problem"])
-        elif selection == "f":
-            save_follow_up(conn, row)
         else:
             save_tutor_step(conn, row, actions[selection])
 
@@ -395,23 +349,12 @@ def show_diagnosis(data):
         return
     print("\nDiagnosis hypothesis")
     show_hypothesis(diagnosis)
-    question = diagnosis["question"]
-    if question:
-        show("Follow-up (optional): " + question)
-    follow_up = saved_follow_up(data)
-    if follow_up:
-        if follow_up["question"] and follow_up["question"] != question:
-            show("Earlier follow-up: " + follow_up["question"])
-        show("Your answer: " + follow_up["answer"])
-    if "revision" in data:
-        print("\nEarlier diagnosis revision")
-        show_hypothesis(data["revision"])
 
 
 def show_skills(conn):
     skills = {}
     for row in records(conn):
-        diagnosis = active_diagnosis(row["data"])
+        diagnosis = row["data"].get("diagnosis")
         if diagnosis:
             skill = diagnosis["skill"]
             skills.setdefault(skill.casefold(), (skill, []))[1].append((row, diagnosis))

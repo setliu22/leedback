@@ -8,7 +8,7 @@ For the interactive paste preview, install `python3 -m pip install -r requiremen
 
 1. In Leedback, choose **Import from ChatGPT**. Copy the printed request into the ChatGPT conversation where you discussed your attempt.
 2. Copy ChatGPT's entire JSON reply and paste with **Command‑V** (or your terminal's paste shortcut). Leedback displays a preview like `[Pasted 2,000 characters]`. Press **Enter** to import it, or paste again to replace it.
-3. Leedback saves the original task, your attempt, the diagnosis, and an intended solution with its complexity in SQLite. If there is a follow-up, press `f` in the saved attempt to record or edit an optional answer.
+3. Leedback saves the original task, your attempt, the diagnosis, and an intended solution with its complexity in SQLite.
 
 An identical import opens the existing attempt, including any progress saved since the original import. Changed notes, reasoning, diagnosis, or solution details create a new attempt.
 
@@ -23,7 +23,6 @@ The paste preview requires a terminal that supports bracketed paste. It preserve
 | `problem.topics` | Array of general topic labels, such as `["Arrays", "Binary Search"]`. Use `[]` when the topics are unknown. Leedback deduplicates labels regardless of capitalization. |
 | `attempt.notes`, `attempt.reasoning` | Your code or notes and your explanation of the attempt. |
 | `diagnosis.skill`, `diagnosis.evidence`, `diagnosis.explanation`, `diagnosis.confidence` | The suspected skill gap, an exact quote from your notes or reasoning, the rationale, and `"low"`, `"medium"`, or `"high"` confidence. |
-| `diagnosis.question` | Optional reflection question about your reasoning. Use `""` if no follow-up is needed. |
 | `solution.approach` | The intended algorithm for the original problem, with steps and a correctness explanation. |
 | `solution.python_code` | Complete Python 3 implementation in a JSON string with escaped newlines. Leedback checks its syntax and displays the source when you reveal the solution. |
 | `solution.time_complexity` | Big-O runtime of the Python implementation with input sizes and an explanation of the bound. |
@@ -35,7 +34,7 @@ Use `null` for `solution` when the original task is unavailable. For an older JS
 
 Choose **Open saved attempt or submission history** to browse saved attempts. **Read original problem** shows the statement and topics. **Read full submission** also shows your notes, reasoning, diagnosis, and the intended solution with its complexity. Inside an attempt with a LeetCode ID, use **Submission history for this problem** to switch between its saved entries.
 
-Choose **Edit saved attempt**, copy the displayed JSON, change the fields you want, and paste the full object back. Leedback updates the same attempt and retains its saved responses and review history. **Delete attempt** asks for confirmation before permanently removing the selected attempt and its reviews.
+Choose **Edit saved attempt**, copy the displayed JSON, change the fields you want, and paste the full object back. Leedback updates the same attempt and retains its review history. **Delete attempt** asks for confirmation before permanently removing the selected attempt and its reviews.
 
 Choose **Skill evidence** to see dated observations grouped by skill. You can also start from scratch with **New attempt** and enter an optional problem statement and comma-separated topics. Topics are included in the prompts you copy into your AI chat. With a problem statement saved, choose **Get the intended solution and complexity** to generate the solution JSON. Use `:end` on its own line to finish pasting multiline text, or `:back` to cancel.
 

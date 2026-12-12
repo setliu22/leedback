@@ -16,7 +16,6 @@ DIAGNOSIS_EXAMPLE = {
     "evidence": "Exact quote from the learner",
     "explanation": "What the quote suggests and a plausible alternative",
     "confidence": "low",
-    "question": "",
 }
 SOLUTION_EXAMPLE = {
     "approach": "Intended algorithm for the original problem, with steps and why it works",
@@ -37,10 +36,9 @@ PROMPTS = {
 such as recognizing an LIS reduction, defining tails, updating it with binary search,
 and removing one dimension via sorting. Quote verbatim a short excerpt from the current
 attempt as evidence. Explain why it supports the hypothesis and any plausible
-alternative. Use low, medium, or high confidence. If the evidence is ambiguous, ask one short
-optional reflection question that distinguishes the candidates. Otherwise leave question empty.
+alternative. Use low, medium, or high confidence.
 Use problem.statement and problem.topics as context. Use a prior skill's exact label
-only if the evidence supports the same gap. The question field is a follow-up for the learner.""",
+only if the evidence supports the same gap.""",
     "solve": """Give one intended solution for problem.statement, using problem.topics as context.
 Explain the algorithm step by step and why it is correct. Put the complete Python 3 implementation
 in python_code as a JSON string with escaped newlines and no Markdown fences. Include required
@@ -72,7 +70,7 @@ def import_instructions():
   such as Arrays, Graphs, Binary Search, or Greedy. Use [] if the topics are unknown.
 - Identify one specific skill gap. Quote my exact words or code in diagnosis.evidence
   and include that quote in attempt.notes or attempt.reasoning. Choose low, medium,
-  or high confidence. Use diagnosis.question for one optional reflection question, or "" if none is needed.
+  or high confidence.
 - In solution.approach, explain the intended algorithm for the original problem and why it
   works. In solution.python_code, include the complete Python 3 implementation, with required
   imports and the LeetCode signature when known. Use a JSON string with escaped newlines and
@@ -145,16 +143,15 @@ def check_fields(data, path, required):
             raise TutorError("Unexpected field {}{}.".format(prefix, field))
 
 
-def text_value(value, path, allow_empty=False):
-    if not isinstance(value, str) or (not value.strip() and not allow_empty):
-        raise TutorError("{} must be a {}string.".format(path, "" if allow_empty else "nonempty "))
+def text_value(value, path):
+    if not isinstance(value, str) or not value.strip():
+        raise TutorError("{} must be a nonempty string.".format(path))
     return value.strip()
 
 
-def text_fields(data, path, fields, allow_empty=()):
+def text_fields(data, path, fields):
     check_fields(data, path, fields)
-    return {field: text_value(data[field], path + "." + field, field in allow_empty)
-            for field in fields}
+    return {field: text_value(data[field], path + "." + field) for field in fields}
 
 
 def validate_problem(problem):
@@ -174,14 +171,16 @@ def validate_problem(problem):
     return dict(leetcode_id=problem_id, statement=statement, topics=list(topics.values()))
 
 
-def validate_diagnosis(value, attempt, probe_answer=None, path="diagnosis"):
-    diagnosis = text_fields(value, path, DIAGNOSIS_EXAMPLE, allow_empty=("question",))
+def validate_diagnosis(value, attempt):
+    if isinstance(value, dict) and "question" in value:
+        value = value.copy()
+        del value["question"]
+    diagnosis = text_fields(value, "diagnosis", DIAGNOSIS_EXAMPLE)
     if diagnosis["confidence"] not in ("low", "medium", "high"):
-        raise TutorError(path + ".confidence must be low, medium, or high.")
+        raise TutorError("diagnosis.confidence must be low, medium, or high.")
     if not any(diagnosis["evidence"] in source
-               for source in (attempt["notes"], attempt["reasoning"], probe_answer or "")):
-        source = "attempt.notes, attempt.reasoning, or the follow-up response" if probe_answer else "attempt.notes or attempt.reasoning"
-        raise TutorError(path + ".evidence must quote " + source + " verbatim.")
+               for source in (attempt["notes"], attempt["reasoning"])):
+        raise TutorError("diagnosis.evidence must quote attempt.notes or attempt.reasoning verbatim.")
     return diagnosis
 
 
@@ -208,8 +207,12 @@ def migrate_submission(problem_id, data):
     if "attempt" not in migrated:
         migrated["problem"] = dict(leetcode_id=problem_id, statement=None, topics=[])
         migrated["attempt"] = {field: migrated.pop(field) for field in ("notes", "reasoning")}
-    for field in ("practice", "practice_answer", "retest", "retest_answer", "retest_at", "assessment"):
+    for field in ("practice", "practice_answer", "retest", "retest_answer", "retest_at", "assessment",
+                  "follow_up", "probe_answer", "revision"):
         migrated.pop(field, None)
+    diagnosis = migrated.get("diagnosis")
+    if diagnosis and "question" in diagnosis:
+        migrated["diagnosis"] = {field: value for field, value in diagnosis.items() if field != "question"}
     migrated.setdefault("solution", None)
     if migrated["solution"] is not None and "python_code" not in migrated["solution"]:
         migrated["solution"] = dict(migrated["solution"], python_code=None)
@@ -238,11 +241,6 @@ def parse_edit(content, editable, data):
     reply["attempt"] = text_fields(reply["attempt"], "attempt", IMPORT_EXAMPLE["attempt"])
     if "diagnosis" in reply:
         reply["diagnosis"] = validate_diagnosis(reply["diagnosis"], reply["attempt"])
-    if "revision" in reply:
-        reply["revision"] = validate_diagnosis(reply["revision"], reply["attempt"],
-                                               data.get("probe_answer"), path="revision")
-        if reply["revision"]["question"]:
-            raise TutorError("revision.question must be empty after a follow-up was answered.")
     if reply["solution"] is not None:
         previous = data["solution"]
         allow_missing_code = previous is not None and previous["python_code"] is None
