@@ -12,7 +12,7 @@ For the interactive paste preview, install `python3 -m pip install -r requiremen
 
 An identical import opens the existing attempt, including any progress saved since the original import. Changed notes, reasoning, diagnosis, or solution details create a new attempt.
 
-The paste preview requires a terminal that supports bracketed paste. Type `c` then Enter to read directly from the clipboard, or `t` then Enter for line-by-line paste. The preview and direct clipboard import both preserve multiline Python code and bypass the line-by-line paste limit. Clipboard import uses `pbpaste` on macOS, PowerShell on Windows, or `wl-paste`, `xclip`, or `xsel` in Linux desktop sessions.
+The paste preview requires a terminal that supports bracketed paste. It preserves multiline Python code and bypasses the line-by-line paste limit. Type `t` then Enter for line-by-line paste.
 
 ### JSON fields
 

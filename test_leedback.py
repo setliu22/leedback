@@ -1,4 +1,3 @@
-import io
 import importlib.util
 import json
 import os
@@ -8,11 +7,8 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
-import app
 from tutor import TutorError, parse_import
 
 
@@ -150,31 +146,6 @@ class TerminalTests(unittest.TestCase):
         with sqlite3.connect(self.path) as conn:
             saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
         self.assertEqual(saved["solution"], submission()["solution"])
-
-    def test_clipboard_import_reads_full_json_above_terminal_paste_limit(self):
-        data = submission()
-        data["attempt"]["notes"] += "\n" + "# Résumé: π\n" * 2000 + "# End of the notes."
-        payload = "```json\n" + json.dumps(data, ensure_ascii=False, indent=2) + "\n```\n"
-        with patch.dict(os.environ, LEEDBACK_DB=str(self.path)), \
-                patch("builtins.input", side_effect=["3", "c", "b", "q"]), \
-                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, payload)), \
-                redirect_stdout(io.StringIO()):
-            app.main()
-        with sqlite3.connect(self.path) as conn:
-            saved = json.loads(conn.execute("SELECT data FROM attempts").fetchone()[0])
-        self.assertEqual(saved["attempt"]["notes"], data["attempt"]["notes"])
-        self.assertEqual(saved["solution"], data["solution"])
-
-    def test_invalid_clipboard_json_returns_to_source_selection(self):
-        output = io.StringIO()
-        with patch.dict(os.environ, LEEDBACK_DB=str(self.path)), \
-                patch("builtins.input", side_effect=["3", "c", "t", json.dumps(submission()), "b", "q"]), \
-                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "{broken")), \
-                redirect_stdout(output):
-            app.main()
-        self.assertIn("Invalid JSON", output.getvalue())
-        with sqlite3.connect(self.path) as conn:
-            self.assertEqual(conn.execute("SELECT problem FROM attempts").fetchall(), [("42",)])
 
     @unittest.skipUnless(os.name == "posix" and importlib.util.find_spec("prompt_toolkit"),
                          "requires a POSIX terminal and prompt-toolkit")

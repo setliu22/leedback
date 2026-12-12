@@ -3,7 +3,6 @@ import os
 import random
 import re
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -443,14 +442,13 @@ def import_attempt(conn):
     read_prompt = make_import_prompt()
     if read_prompt is not None:
         print("\nPaste the full JSON here (Command-V or your terminal's paste shortcut), then press Enter.")
-        print("Type c to read from the clipboard, t for line-by-line paste, or b to cancel.")
+        print("Type t for line-by-line paste or b to cancel.")
     else:
         print("\nCopy the JSON reply, then choose how to import it.")
     while True:
         pasted = None
         if read_prompt is None:
-            typed = choose({"c": "Read JSON from clipboard", "t": "Paste JSON in the terminal",
-                            "b": "Cancel import"})
+            typed = choose({"t": "Paste JSON in the terminal", "b": "Cancel import"})
         else:
             try:
                 typed, pasted = read_prompt()
@@ -460,9 +458,7 @@ def import_attempt(conn):
         if source in ("b", ":back"):
             return None
         try:
-            if source == "c":
-                reply = read_clipboard()
-            elif source == "t":
+            if source == "t":
                 reply = read_json_paste()
                 if reply is None:
                     return None
@@ -508,30 +504,6 @@ def make_import_prompt():
         return typed.strip(), pasted
 
     return read
-
-
-def read_clipboard():
-    env = None
-    if sys.platform == "darwin":
-        commands = [("pbpaste", "-Prefer", "txt")]
-        env = dict(os.environ, LC_ALL="en_US.UTF-8")
-    elif sys.platform == "win32":
-        commands = [("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Clipboard -Raw")]
-    else:
-        commands = [("wl-paste", "--no-newline", "--type", "text"),
-                    ("xclip", "-selection", "clipboard", "-o"), ("xsel", "--clipboard", "--output")]
-    for command in commands:
-        try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, encoding="utf-8-sig", env=env,
-                                    timeout=5, check=True)
-        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-            continue
-        if not result.stdout.strip():
-            raise TutorError("The clipboard has no text. Copy the JSON reply and try again.")
-        return normalize_import_paste(result.stdout.strip())
-    raise TutorError("Could not read the clipboard. Try again or choose terminal paste.")
 
 
 def read_json_paste(label="Paste ChatGPT's JSON reply and press Enter.", max_length=16000):
